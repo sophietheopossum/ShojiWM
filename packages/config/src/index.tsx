@@ -38,9 +38,6 @@ import { currentScheme, schemeFrom, setTheme, type Scheme } from "./md3e/theme";
 COMPOSITOR.env.apply({
   QT_QPA_PLATFORM: "wayland;xcb",
   QT_QPA_PLATFORMTHEME: "qt6ct",
-  QT_IM_MODULE: "fcitx",
-  XMODIFIERS: "@im=fcitx",
-  SDL_IM_MODULE: "fcitx",
   GLFW_IM_MODULE: "ibus",
   ELECTRON_OZONE_PLATFORM_HINT: "wayland",
 });
@@ -406,10 +403,6 @@ COMPOSITOR.onDisable(() => {
   WORKSPACE_IPC.close();
 });
 
-COMPOSITOR.process.once("fcitx5", {
-  command: "fcitx5 -d",
-  runPolicy: "once-per-session",
-});
 
 // The session's shell: shoji-bar-4, the bar, dock, panels, launcher,
 // notifications and wallpaper, in the same Material 3 Expressive style. It
