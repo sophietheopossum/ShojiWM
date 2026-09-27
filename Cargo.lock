@@ -5326,7 +5326,7 @@ dependencies = [
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/bea4dev/smithay.git?rev=e1074d7e57012232dfa597ed2f81591672a6c40d#e1074d7e57012232dfa597ed2f81591672a6c40d"
+source = "git+https://github.com/sophietheopossum/smithay.git?rev=36d6aecc3bda7f3bf41d1d446fe4e960b22dae5e#36d6aecc3bda7f3bf41d1d446fe4e960b22dae5e"
 dependencies = [
  "aliasable",
  "appendlist",
@@ -5444,7 +5444,7 @@ dependencies = [
 [[package]]
 name = "smithay-drm-extras"
 version = "0.1.0"
-source = "git+https://github.com/bea4dev/smithay.git?rev=e1074d7e57012232dfa597ed2f81591672a6c40d#e1074d7e57012232dfa597ed2f81591672a6c40d"
+source = "git+https://github.com/sophietheopossum/smithay.git?rev=36d6aecc3bda7f3bf41d1d446fe4e960b22dae5e#36d6aecc3bda7f3bf41d1d446fe4e960b22dae5e"
 dependencies = [
  "drm",
 ]
