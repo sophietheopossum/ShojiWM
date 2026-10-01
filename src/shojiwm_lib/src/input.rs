@@ -1369,12 +1369,18 @@ impl ShojiWM {
                     }
                 };
                 let shortcuts_inhibited = self.keyboard_shortcuts_inhibited();
-                let runtime_key_bindings = self
-                    .runtime_key_bindings
-                    .iter()
-                    .filter(|binding| binding.inhibited || !shortcuts_inhibited)
-                    .cloned()
-                    .collect::<Vec<_>>();
+                // A stopped config runtime cannot run its bindings, so let
+                // those keys through to clients and the built-in shortcuts
+                // (Super+Shift+R above all) instead of swallowing them.
+                let runtime_key_bindings = if self.config_runtime.runtime_stopped() {
+                    Vec::new()
+                } else {
+                    self.runtime_key_bindings
+                        .iter()
+                        .filter(|binding| binding.inhibited || !shortcuts_inhibited)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
 
                 let action = self
                     .seat
