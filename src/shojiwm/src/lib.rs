@@ -22,6 +22,7 @@ use shojiwm_lib::{
 };
 
 pub use evaluator::EmbeddedDecorationEvaluator;
+pub use runtime_watchdog::RuntimeWatchdog;
 mod process_run;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -65,7 +66,8 @@ impl RuntimeLauncher for TypeScriptLauncher {
         let evaluator =
             EmbeddedDecorationEvaluator::for_paths(paths.script_path, paths.config_path)
                 .with_working_dir(paths.working_dir)
-                .with_host(context.host);
+                .with_host(context.host)
+                .with_runtime_watchdog(RuntimeWatchdog::from_env());
         Box::new(TypeScriptRuntime { evaluator })
     }
 }
@@ -283,6 +285,10 @@ impl ConfigRuntime for TypeScriptRuntime {
                 self.evaluator.push_source_pick_cancelled(id);
             }
         }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.evaluator.runtime_stopped()
     }
 
     fn shutdown(&mut self) {
