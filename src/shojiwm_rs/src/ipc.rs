@@ -4,6 +4,7 @@
 //! ```text
 //! client -> server   { "id"?: number, "method": string, "params"?: any }
 //! server -> client   { "id": number, "result": any }        (response)
+//!                    { "id": number }                       (response, no result)
 //!                    { "id": number, "error": string }      (error)
 //!                    { "event": string, "payload": any }    (broadcast)
 //! ```
@@ -16,6 +17,11 @@
 //!
 //! let ipc = IpcServer::new().expect("socket");
 //! ipc.handle("ping", |_params| Ok(serde_json::json!("pong")));
+//! // Push to the caller only, e.g. for a subscription.
+//! ipc.handle_with_client("subscribe", |_params, client| {
+//!     client.send("subscribed", serde_json::json!({ "client": client.id() }));
+//!     Ok(None)
+//! });
 //! ipc.broadcast("hello", serde_json::json!({ "from": "config" }));
 //! ```
 //!
@@ -55,7 +61,7 @@ impl ClientId {
     }
 }
 
-type Handler = Rc<dyn Fn(ClientId, &Value) -> Result<Value, String>>;
+type Handler = Rc<dyn Fn(&Value, &IpcClient) -> Result<Option<Value>, String>>;
 type Gone = Rc<dyn Fn(ClientId)>;
 
 /// What a client's reader thread hands the compositor thread. One channel
@@ -73,7 +79,10 @@ enum Message {
 struct Client {
     id: ClientId,
     stream: Mutex<UnixStream>,
+    /// Until its last request is handled: answers still go out.
     alive: AtomicBool,
+    /// From the moment it stops sending.
+    hung_up: AtomicBool,
 }
 
 impl Client {
@@ -91,6 +100,30 @@ impl Client {
         if !ok {
             self.alive.store(false, Ordering::Relaxed);
         }
+    }
+}
+
+/// The connection a request came from: answer it beyond the reply, e.g. push
+/// events to only the clients that asked for them.
+#[derive(Clone)]
+pub struct IpcClient(Arc<Client>);
+
+impl IpcClient {
+    /// Push `{ event, payload }` to this client only.
+    pub fn send(&self, event: &str, payload: Value) {
+        self.0.write(&json!({ "event": event, "payload": payload }));
+    }
+
+    /// Whether the connection is still open. Not from the moment the client
+    /// hangs up, though it still gets the answers to what it asked before.
+    pub fn is_alive(&self) -> bool {
+        self.0.alive.load(Ordering::Relaxed) && !self.0.hung_up.load(Ordering::Relaxed)
+    }
+
+    /// Unique per connection, for keying per-client state: the number of the
+    /// [`ClientId`] that [`IpcServer::on_disconnect`] reports.
+    pub fn id(&self) -> u64 {
+        self.0.id.get()
     }
 }
 
@@ -200,8 +233,10 @@ impl IpcServer {
                 };
                 let handler = handlers.borrow().get(&method).cloned();
                 let response = match handler {
-                    Some(handler) => match handler(client.id, &params) {
-                        Ok(result) => json!({ "result": result }),
+                    Some(handler) => match handler(&params, &IpcClient(client.clone())) {
+                        Ok(Some(result)) => json!({ "result": result }),
+                        // Like a TypeScript handler that returns nothing.
+                        Ok(None) => json!({}),
                         Err(error) => json!({ "error": error }),
                     },
                     None => json!({ "error": format!("unknown method: {method}") }),
@@ -235,6 +270,7 @@ impl IpcServer {
                         id: ClientId(next_id),
                         stream: Mutex::new(stream),
                         alive: AtomicBool::new(true),
+                        hung_up: AtomicBool::new(false),
                     });
                     next_id += 1;
                     if let Ok(mut clients) = clients.lock() {
@@ -274,6 +310,7 @@ impl IpcServer {
                                         .unwrap_or(Value::Null),
                                 });
                             }
+                            client.hung_up.store(true, Ordering::Relaxed);
                             sender.send(Message::Gone(client));
                         });
                 }
@@ -289,7 +326,7 @@ impl IpcServer {
         method: &str,
         handler: impl Fn(&Value) -> Result<Value, String> + 'static,
     ) {
-        self.handle_from(method, move |_, params| handler(params));
+        self.handle_with_client(method, move |params, _client| handler(params).map(Some));
     }
 
     /// [`handle`](Self::handle), told which connection asked.
@@ -297,6 +334,19 @@ impl IpcServer {
         &self,
         method: &str,
         handler: impl Fn(ClientId, &Value) -> Result<Value, String> + 'static,
+    ) {
+        self.handle_with_client(method, move |params, client| {
+            handler(client.0.id, params).map(Some)
+        });
+    }
+
+    /// Like [`handle`](Self::handle), but the handler also gets the calling
+    /// client. Returning `Ok(None)` replies `{ "id" }` without a `result`,
+    /// as a TypeScript handler that returns nothing does.
+    pub fn handle_with_client(
+        &self,
+        method: &str,
+        handler: impl Fn(&Value, &IpcClient) -> Result<Option<Value>, String> + 'static,
     ) {
         self.handlers
             .borrow_mut()
@@ -436,6 +486,74 @@ mod tests {
         assert!(UnixStream::connect(&path).is_ok());
         server.close();
         assert!(!path.exists());
+    }
+
+    /// Run the queued requests as a runtime turn would, until `done`.
+    fn serve_until(mut done: impl FnMut() -> bool) {
+        for _ in 0..400 {
+            let channels = runtime::with_registry(|registry| registry.channels.clone());
+            for channel in channels {
+                channel();
+            }
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("IPC request was not served");
+    }
+
+    fn connect(path: &Path) -> (UnixStream, BufReader<UnixStream>) {
+        let stream = UnixStream::connect(path).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_millis(5))).expect("timeout");
+        let reader = BufReader::new(stream.try_clone().expect("clone"));
+        (stream, reader)
+    }
+
+    fn try_read(reader: &mut BufReader<UnixStream>) -> Option<Value> {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(n) if n > 0 => Some(serde_json::from_str(line.trim()).expect("frame is JSON")),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn handlers_can_answer_their_caller_only() {
+        runtime::reset();
+        let scratch = Scratch::new();
+        let path = scratch.path("clients.sock");
+        let server = IpcServer::bind(path.clone()).expect("server");
+        server.handle_with_client("subscribe", |_params, client| {
+            client.send("subscribed", json!({ "client": client.id() }));
+            Ok(Some(json!(client.id())))
+        });
+        server.handle_with_client("quiet", |_params, _client| Ok(None));
+
+        let (mut caller, mut caller_in) = connect(&path);
+        let (_bystander, mut bystander_in) = connect(&path);
+        writeln!(caller, r#"{{"id":1,"method":"subscribe"}}"#).expect("send");
+
+        let mut frames = Vec::new();
+        serve_until(|| {
+            while let Some(frame) = try_read(&mut caller_in) {
+                frames.push(frame);
+            }
+            frames.len() == 2
+        });
+        let id = frames[1]["result"].as_u64().expect("the reply carries the client id");
+        assert_eq!(frames[0], json!({ "event": "subscribed", "payload": { "client": id } }));
+        assert!(try_read(&mut bystander_in).is_none(), "the other client gets nothing");
+
+        writeln!(caller, r#"{{"id":2,"method":"quiet"}}"#).expect("send");
+        let mut reply = None;
+        serve_until(|| {
+            reply = reply.take().or_else(|| try_read(&mut caller_in));
+            reply.is_some()
+        });
+        assert_eq!(reply, Some(json!({ "id": 2 })), "no result key, like a void TS handler");
+        server.close();
+        runtime::reset();
     }
 
     #[test]
