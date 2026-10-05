@@ -100,9 +100,9 @@ pub mod prelude {
         compositor::{
             Command, CursorPosition, CursorPositionSnapshot, CursorTransform, DisableEvent,
             EnableEvent, FramePacing, GesturePinchEvent, HeadlessOutputOptions, HotCorner,
-            HotCornerOptions, InputChangeEvent, KeyBindOptions, LockBackground, OutputChangeEvent,
-            OutputConfig, OutputContext, OutputPower, OutputPowerOptions, PointerRegion,
-            PointerRegionAnchor, PointerRegionEventSnapshot, PointerRegionOffset,
+            HotCornerOptions, InputChangeEvent, KeyBindOptions, LayerInsets, LockBackground,
+            OutputChangeEvent, OutputConfig, OutputContext, OutputPower, OutputPowerOptions,
+            PointerRegion, PointerRegionAnchor, PointerRegionEventSnapshot, PointerRegionOffset,
             PointerRegionPhase, PointerRegionSize, Sender, SurfaceRef,
         },
         dnd::{
