@@ -274,6 +274,7 @@ impl IpcServer {
                     }
                 };
                 let handler = handlers.borrow().get(&method).cloned();
+                let _noted = crate::watchdog::note(&format!("ipc {method}"));
                 let response = match handler {
                     Some(handler) => match handler(&params, &IpcClient(client.clone())) {
                         Ok(Some(result)) => json!({ "result": result }),
