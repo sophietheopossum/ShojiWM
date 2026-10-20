@@ -4999,6 +4999,7 @@ impl ShojiWM {
         }
         // Windows and layers may have changed under a pointer that stays still.
         self.update_cursor_capture_sessions();
+        self.refresh_decoration_hover();
 
         Ok(())
     }
