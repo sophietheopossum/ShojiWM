@@ -1,4 +1,5 @@
-//! Compositor control socket behind `shoji_wm --quit` / `--reload`.
+//! Compositor control socket behind `shoji_wm --quit` / `--reload` /
+//! `--frame-stats`.
 //!
 //! The same two escape hatches as `Super+Shift+Q` / `Super+Shift+R`, reachable
 //! from a terminal, a status bar's click handler or a config keybinding that
@@ -10,8 +11,8 @@
 //! `SHOJIWM_SOCKET`. The wire format is one command per connection:
 //!
 //! ```text
-//! client -> server   "quit\n" | "reload\n" | "key <chord> [<hold-ms>]\n"
-//! server -> client   "ok\n" | "error: <message>\n"
+//! client -> server   "quit\n" | "reload\n" | "key <chord> [<hold-ms>]\n" | "frame-stats\n"
+//! server -> client   "ok\n" | "<one line of JSON>\n" | "error: <message>\n"
 //! ```
 //!
 //! `key Super+Return` presses and releases the chord on a virtual keyboard
@@ -34,6 +35,9 @@
 //!
 //! A pick is answered whenever the user has chosen, so it has a thread of its
 //! own; closing the connection first withdraws it.
+//!
+//! `frame-stats` is answered from this socket's thread with the per-output
+//! counters ([`crate::frame_stats`]), never the event loop's.
 
 use std::{
     ffi::OsStr,
@@ -73,6 +77,7 @@ pub enum Command {
     /// `max-fps <value>`: how often a screencast captures
     /// (`COMPOSITOR.portal.screencast`).
     ScreencastMaxFps,
+    FrameStats,
 }
 
 /// What a connection asks for.
@@ -104,6 +109,7 @@ impl Command {
             Self::Key { chord, hold_ms } => format!("key {chord} {hold_ms}"),
             Self::SourcePicker => "source-picker".into(),
             Self::ScreencastMaxFps => "screencast-max-fps".into(),
+            Self::FrameStats => "frame-stats".into(),
         }
     }
 
@@ -114,6 +120,7 @@ impl Command {
             "reload" => Some(Self::Reload),
             "source-picker" => Some(Self::SourcePicker),
             "screencast-max-fps" => Some(Self::ScreencastMaxFps),
+            "frame-stats" => Some(Self::FrameStats),
             _ => {
                 let mut words = line.strip_prefix("key ")?.split_whitespace();
                 let chord = words.next()?.to_string();
@@ -219,6 +226,8 @@ pub fn start(
                         "max-fps {}",
                         state.runtime_screencast_max_fps.as_str()
                     )),
+                    // Answered on the socket's thread.
+                    Command::FrameStats => Ok("ok".into()),
                 };
                 let _ = reply.send(result);
             }
@@ -253,6 +262,7 @@ fn serve(listener: UnixListener, sender: Sender<Request>) {
             continue;
         };
         let reply = match read_line(&stream) {
+            Ok(Line::Command(Command::FrameStats)) => crate::frame_stats::json(),
             Ok(Line::Command(command)) => {
                 let (reply_sender, reply_receiver) = mpsc::channel();
                 if sender
@@ -351,11 +361,12 @@ fn read_line(stream: &UnixStream) -> Result<Line, String> {
     Line::parse(&line)
 }
 
-/// Client side: send `command` to the running compositor.
+/// Client side: send `command` to the running compositor. `Some` carries a
+/// reply with content (`frame-stats`).
 ///
 /// The socket comes from `SHOJIWM_SOCKET`, or failing that from
 /// `WAYLAND_DISPLAY`, so a shell started inside the session finds it either way.
-pub fn send(command: Command) -> Result<(), String> {
+pub fn send(command: Command) -> Result<Option<String>, String> {
     let path = std::env::var_os(SOCKET_ENV)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
@@ -377,8 +388,9 @@ pub fn send(command: Command) -> Result<(), String> {
         .read_line(&mut reply)
         .map_err(|error| error.to_string())?;
     match reply.trim() {
-        "ok" => Ok(()),
+        "ok" => Ok(None),
         "" => Err("the compositor closed the connection without answering".to_string()),
+        json if command == Command::FrameStats && json.starts_with('{') => Ok(Some(json.to_string())),
         other => Err(other.strip_prefix("error: ").unwrap_or(other).to_string()),
     }
 }
@@ -402,6 +414,7 @@ mod tests {
             },
             Command::SourcePicker,
             Command::ScreencastMaxFps,
+            Command::FrameStats,
         ] {
             assert_eq!(
                 Command::parse(&format!("{}\n", command.to_line())),
