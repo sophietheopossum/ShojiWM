@@ -1,5 +1,5 @@
 //! Compositor control socket behind `shoji_wm --quit` / `--reload` /
-//! `--frame-stats`.
+//! `--frame-stats` / `--frame-debug` / `--perf-option`.
 //!
 //! The same two escape hatches as `Super+Shift+Q` / `Super+Shift+R`, reachable
 //! from a terminal, a status bar's click handler or a config keybinding that
@@ -12,6 +12,8 @@
 //!
 //! ```text
 //! client -> server   "quit\n" | "reload\n" | "key <chord> [<hold-ms>]\n" | "frame-stats\n"
+//!                    | "frame-debug on\n" | "frame-debug off\n" | "frame-debug\n"
+//!                    | "perf-option NAME on\n" | "perf-option NAME off\n" | "perf-options\n"
 //! server -> client   "ok\n" | "<one line of JSON>\n" | "error: <message>\n"
 //! ```
 //!
@@ -36,8 +38,11 @@
 //! A pick is answered whenever the user has chosen, so it has a thread of its
 //! own; closing the connection first withdraws it.
 //!
-//! `frame-stats` is answered from this socket's thread with the per-output
-//! counters ([`crate::frame_stats`]), never the event loop's.
+//! `frame-stats` and `frame-debug` are answered from this socket's thread
+//! ([`crate::frame_stats`]), never the event loop's: the per-output counters,
+//! and turning frame debugging on or off or taking what it collected. So are
+//! `perf-option` ([`crate::perf_options`]), which then asks the event loop
+//! for a redraw, and `perf-options`.
 
 use std::{
     ffi::OsStr,
@@ -78,6 +83,12 @@ pub enum Command {
     /// (`COMPOSITOR.portal.screencast`).
     ScreencastMaxFps,
     FrameStats,
+    FrameDebugOn,
+    FrameDebugOff,
+    FrameDebugTake,
+    /// Turn a rendering shortcut on (`true`) or off.
+    PerfOption(crate::perf_options::PerfOption, bool),
+    PerfOptions,
 }
 
 /// What a connection asks for.
@@ -101,6 +112,14 @@ impl Line {
 }
 
 impl Command {
+    /// Answered from the socket's thread, with JSON.
+    fn answers_with_json(&self) -> bool {
+        matches!(
+            self,
+            Self::FrameStats | Self::FrameDebugTake | Self::PerfOptions
+        )
+    }
+
     fn to_line(&self) -> String {
         match self {
             Self::Quit => "quit".into(),
@@ -110,6 +129,17 @@ impl Command {
             Self::SourcePicker => "source-picker".into(),
             Self::ScreencastMaxFps => "screencast-max-fps".into(),
             Self::FrameStats => "frame-stats".into(),
+            Self::FrameDebugOn => "frame-debug on".into(),
+            Self::FrameDebugOff => "frame-debug off".into(),
+            Self::FrameDebugTake => "frame-debug".into(),
+            Self::PerfOption(option, on) => {
+                format!(
+                    "perf-option {} {}",
+                    option.name(),
+                    if *on { "on" } else { "off" }
+                )
+            }
+            Self::PerfOptions => "perf-options".into(),
         }
     }
 
@@ -121,7 +151,23 @@ impl Command {
             "source-picker" => Some(Self::SourcePicker),
             "screencast-max-fps" => Some(Self::ScreencastMaxFps),
             "frame-stats" => Some(Self::FrameStats),
+            "frame-debug on" => Some(Self::FrameDebugOn),
+            "frame-debug off" => Some(Self::FrameDebugOff),
+            "frame-debug" => Some(Self::FrameDebugTake),
+            "perf-options" => Some(Self::PerfOptions),
             _ => {
+                if let Some(option) = line.strip_prefix("perf-option ") {
+                    let (name, state) = option.split_once(' ')?;
+                    let on = match state {
+                        "on" => true,
+                        "off" => false,
+                        _ => return None,
+                    };
+                    return Some(Self::PerfOption(
+                        crate::perf_options::PerfOption::parse(name)?,
+                        on,
+                    ));
+                }
                 let mut words = line.strip_prefix("key ")?.split_whitespace();
                 let chord = words.next()?.to_string();
                 let hold_ms = match words.next() {
@@ -226,8 +272,17 @@ pub fn start(
                         "max-fps {}",
                         state.runtime_screencast_max_fps.as_str()
                     )),
+                    // Switched on the socket's thread; draw with it now.
+                    Command::PerfOption(..) => {
+                        state.schedule_redraw();
+                        Ok("ok".into())
+                    }
                     // Answered on the socket's thread.
-                    Command::FrameStats => Ok("ok".into()),
+                    Command::FrameStats
+                    | Command::FrameDebugOn
+                    | Command::FrameDebugOff
+                    | Command::FrameDebugTake
+                    | Command::PerfOptions => Ok("ok".into()),
                 };
                 let _ = reply.send(result);
             }
@@ -263,7 +318,17 @@ fn serve(listener: UnixListener, sender: Sender<Request>) {
         };
         let reply = match read_line(&stream) {
             Ok(Line::Command(Command::FrameStats)) => crate::frame_stats::json(),
+            Ok(Line::Command(Command::FrameDebugTake)) => crate::frame_stats::take_debug_json(),
+            Ok(Line::Command(command @ (Command::FrameDebugOn | Command::FrameDebugOff))) => {
+                crate::frame_stats::set_debugging(command == Command::FrameDebugOn);
+                info!(command = command.to_line(), "control socket command");
+                "ok".to_string()
+            }
+            Ok(Line::Command(Command::PerfOptions)) => crate::perf_options::json(),
             Ok(Line::Command(command)) => {
+                if let Command::PerfOption(option, on) = command {
+                    option.set(on);
+                }
                 let (reply_sender, reply_receiver) = mpsc::channel();
                 if sender
                     .send(Request::Command(command, reply_sender))
@@ -390,7 +455,9 @@ pub fn send(command: Command) -> Result<Option<String>, String> {
     match reply.trim() {
         "ok" => Ok(None),
         "" => Err("the compositor closed the connection without answering".to_string()),
-        json if command == Command::FrameStats && json.starts_with('{') => Ok(Some(json.to_string())),
+        json if command == Command::FrameStats && json.starts_with('{') => {
+            Ok(Some(json.to_string()))
+        }
         other => Err(other.strip_prefix("error: ").unwrap_or(other).to_string()),
     }
 }
@@ -415,12 +482,19 @@ mod tests {
             Command::SourcePicker,
             Command::ScreencastMaxFps,
             Command::FrameStats,
+            Command::FrameDebugOn,
+            Command::FrameDebugOff,
+            Command::FrameDebugTake,
+            Command::PerfOption(crate::perf_options::PerfOption::TargetedRedraw, false),
+            Command::PerfOption(crate::perf_options::PerfOption::FrameGate, true),
+            Command::PerfOptions,
         ] {
             assert_eq!(
                 Command::parse(&format!("{}\n", command.to_line())),
                 Some(command)
             );
         }
+        assert_eq!(Command::parse("frame-debug maybe"), None);
     }
 
     #[test]
