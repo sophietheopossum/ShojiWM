@@ -160,12 +160,16 @@ pub fn element_for_output(
     rects: &[LogicalRect],
     output_geo: Rectangle<i32, Logical>,
 ) -> DamageOnlyElement {
-    let damage = elements_for_output(rects.iter().copied(), output_geo).into_iter().map(|element| element.rect);
+    let damage = elements_for_output(rects.iter().copied(), output_geo)
+        .into_iter()
+        .map(|element| element.rect);
     OUTPUT_DAMAGE.with_borrow_mut(|outputs| {
-        let output = outputs.entry(name.to_owned()).or_insert_with(|| OutputDamage {
-            id: Id::new(),
-            bag: DamageBag::new(OUTPUT_DAMAGE_HISTORY),
-        });
+        let output = outputs
+            .entry(name.to_owned())
+            .or_insert_with(|| OutputDamage {
+                id: Id::new(),
+                bag: DamageBag::new(OUTPUT_DAMAGE_HISTORY),
+            });
         let damage = damage.collect::<Vec<_>>();
         if !damage.is_empty() {
             output.bag.add(damage);
@@ -419,8 +423,16 @@ mod tests {
     }
 
     /// What an age-1 tracker repaints for one frame of `elements`.
-    fn damage(tracker: &mut OutputDamageTracker, elements: &[DamageOnlyElement]) -> Vec<Rectangle<i32, Physical>> {
-        tracker.damage_output(1, elements).unwrap().0.cloned().unwrap_or_default()
+    fn damage(
+        tracker: &mut OutputDamageTracker,
+        elements: &[DamageOnlyElement],
+    ) -> Vec<Rectangle<i32, Physical>> {
+        tracker
+            .damage_output(1, elements)
+            .unwrap()
+            .0
+            .cloned()
+            .unwrap_or_default()
     }
 
     #[test]
@@ -429,20 +441,35 @@ mod tests {
         let mut tracker = OutputDamageTracker::new((800, 600), 1.0, Transform::Normal);
         // Something under it, which must never be repainted because it moved down the stack.
         let below = DamageOnlyElement::new(Rectangle::new((100, 100).into(), (300, 200).into()));
-        let frame = |rects: &[LogicalRect]| vec![element_for_output("test-a", rects, output), below.clone()];
+        let frame = |rects: &[LogicalRect]| {
+            vec![element_for_output("test-a", rects, output), below.clone()]
+        };
 
-        assert!(!damage(&mut tracker, &frame(&[])).is_empty(), "first frame repaints");
+        assert!(
+            !damage(&mut tracker, &frame(&[])).is_empty(),
+            "first frame repaints"
+        );
         assert!(damage(&mut tracker, &frame(&[])).is_empty());
         let clock = LogicalRect::new(45, 94, 202, 202);
-        assert_eq!(damage(&mut tracker, &frame(&[clock])), vec![Rectangle::new((45, 94).into(), (202, 202).into())]);
-        assert!(damage(&mut tracker, &frame(&[])).is_empty(), "no follow-up frame");
+        assert_eq!(
+            damage(&mut tracker, &frame(&[clock])),
+            vec![Rectangle::new((45, 94).into(), (202, 202).into())]
+        );
+        assert!(
+            damage(&mut tracker, &frame(&[])).is_empty(),
+            "no follow-up frame"
+        );
         // Clipped to the output, which may sit anywhere in the layout.
         let offset = Rectangle::new((800, 0).into(), (800, 600).into());
         let mut offset_tracker = OutputDamageTracker::new((800, 600), 1.0, Transform::Normal);
-        let offset_frame = |rects: &[LogicalRect]| vec![element_for_output("test-b", rects, offset)];
+        let offset_frame =
+            |rects: &[LogicalRect]| vec![element_for_output("test-b", rects, offset)];
         damage(&mut offset_tracker, &offset_frame(&[]));
         assert_eq!(
-            damage(&mut offset_tracker, &offset_frame(&[LogicalRect::new(700, 10, 200, 20)])),
+            damage(
+                &mut offset_tracker,
+                &offset_frame(&[LogicalRect::new(700, 10, 200, 20)])
+            ),
             vec![Rectangle::new((0, 10).into(), (100, 20).into())]
         );
     }
@@ -456,6 +483,9 @@ mod tests {
             element_for_output("test-c", &[LogicalRect::new(0, 0, 10, 10)], output);
         }
         let element = element_for_output("test-c", &[], output);
-        assert_eq!(damage(&mut tracker, &[element]), vec![Rectangle::from_size((800, 600).into())]);
+        assert_eq!(
+            damage(&mut tracker, &[element]),
+            vec![Rectangle::from_size((800, 600).into())]
+        );
     }
 }
