@@ -4241,41 +4241,33 @@ impl ShojiWM {
         });
     }
 
-    /// [`Self::sync_pointer_constraint_with_keyboard_focus`] once the current
-    /// dispatch is done. Smithay reports a focus change with the keyboard
-    /// locked, and when a popup grab ends on a motion or a click it does so
-    /// from inside the pointer's grab, with the pointer locked too: asking
-    /// either of them anything from `focus_changed` hangs the compositor.
-    pub(crate) fn queue_pointer_constraint_sync(&mut self) {
-        if self.pointer_constraint_sync_queued {
-            return;
-        }
-        self.pointer_constraint_sync_queued = true;
-        self.loop_handle.insert_idle(|state| {
-            state.pointer_constraint_sync_queued = false;
-            state.sync_pointer_constraint_with_keyboard_focus();
-        });
-    }
-
     /// A client's lock or confinement holds only while its surface has the
-    /// keyboard, as in sway and Hyprland: the keyboard moving away releases
-    /// the one under the pointer, and coming back takes a persistent one back.
-    /// Not from `focus_changed`: see [`Self::queue_pointer_constraint_sync`].
-    fn sync_pointer_constraint_with_keyboard_focus(&mut self) {
+    /// keyboard, as in sway and Hyprland: the keyboard moving to `focused`
+    /// releases the one under the pointer, or takes a persistent one back.
+    ///
+    /// Smithay calls this with the keyboard locked, and a popup grab that
+    /// ends inside a pointer event hands the keyboard back with the pointer
+    /// locked too, so this must lock neither.
+    pub(crate) fn sync_pointer_constraint_with_keyboard_focus(
+        &mut self,
+        focused: Option<&WlSurface>,
+    ) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         let Some((surface, _)) = self.pointer_contents.surface.clone() else {
             return;
         };
-        let keyboard_focus = self
-            .seat
-            .get_keyboard()
-            .and_then(|keyboard| keyboard.current_focus());
-        if surface_has_keyboard_focus(&surface, keyboard_focus.as_ref()) {
-            self.activate_pointer_constraint_at(pointer.current_location());
+        if surface_has_keyboard_focus(&surface, focused) {
+            // Taking one back reads the pointer and the keyboard, so it waits
+            // for an idle callback and checks both again then.
+            self.loop_handle.insert_idle(move |state| {
+                state.activate_pointer_constraint_at(pointer.current_location());
+            });
             return;
         }
+        // Releasing can happen now: finding the constraint does not lock the
+        // pointer.
         with_pointer_constraint(&surface, &pointer, |constraint| {
             if let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) {
                 constraint.deactivate();
