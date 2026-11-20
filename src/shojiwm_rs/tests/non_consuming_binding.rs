@@ -11,7 +11,7 @@ use common::{
 };
 use shojiwm_rs::prelude::*;
 use smithay::{
-    backend::input::{InputEvent, KeyState},
+    backend::input::{InputEvent, InputTime, KeyState},
     input::pointer::MotionEvent,
     utils::SERIAL_COUNTER,
 };
@@ -122,7 +122,7 @@ fn a_non_consuming_binding_runs_and_the_client_still_gets_the_event() {
         &MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
+            time: InputTime::from_millis(0),
         },
     );
     pointer.frame(state);

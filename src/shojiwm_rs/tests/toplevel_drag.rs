@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 
 use common::mouse::{Absolute, Button, Motion, Mouse};
 use smithay::{
-    backend::input::{ButtonState, InputEvent},
+    backend::input::{ButtonState, InputEvent, InputTime},
     input::pointer::{ButtonEvent, MotionEvent},
     reexports::wayland_server::Resource,
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -230,7 +230,7 @@ fn move_pointer(session: &mut common::Session, x: f64, y: f64) {
         &MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
+            time: InputTime::from_millis(0),
         },
     );
     pointer.frame(state);
@@ -243,7 +243,7 @@ fn button(session: &mut common::Session, state: ButtonState) {
         &mut session.state,
         &ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
+            time: InputTime::from_millis(0),
             button: BTN_LEFT,
             state,
         },

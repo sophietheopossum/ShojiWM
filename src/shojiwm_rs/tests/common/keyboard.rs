@@ -2,7 +2,8 @@
 
 use smithay::{
     backend::input::{
-        Device, DeviceCapability, Event, InputBackend, KeyState, KeyboardKeyEvent, UnusedEvent,
+        Device, DeviceCapability, Event, InputBackend, InputTime, KeyState, KeyboardKeyEvent,
+        UnusedEvent,
     },
     input::keyboard::Keycode,
 };
@@ -43,8 +44,8 @@ pub struct Key {
 }
 
 impl Event<Keyboard> for Key {
-    fn time(&self) -> u64 {
-        self.time
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(self.time)
     }
 
     fn device(&self) -> KeyboardDevice {

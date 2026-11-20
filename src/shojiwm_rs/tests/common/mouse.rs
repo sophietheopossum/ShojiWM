@@ -4,7 +4,8 @@
 use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, GestureBeginEvent,
     GestureEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
-    InputBackend, PointerButtonEvent, PointerMotionAbsoluteEvent, PointerMotionEvent, UnusedEvent,
+    InputBackend, InputTime, PointerButtonEvent, PointerMotionAbsoluteEvent, PointerMotionEvent,
+    UnusedEvent,
 };
 
 /// A mouse that moves by `PointerMotion` and jumps by `PointerMotionAbsolute`.
@@ -50,8 +51,8 @@ pub struct Absolute {
 }
 
 impl Event<Mouse> for Motion {
-    fn time(&self) -> u64 {
-        self.time
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(self.time)
     }
 
     fn device(&self) -> MouseDevice {
@@ -60,8 +61,8 @@ impl Event<Mouse> for Motion {
 }
 
 impl Event<Mouse> for Absolute {
-    fn time(&self) -> u64 {
-        self.time
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(self.time)
     }
 
     fn device(&self) -> MouseDevice {
@@ -115,8 +116,8 @@ pub struct Button {
 }
 
 impl Event<Mouse> for Button {
-    fn time(&self) -> u64 {
-        self.time
+    fn time(&self) -> InputTime {
+        InputTime::from_micros(self.time)
     }
 
     fn device(&self) -> MouseDevice {
@@ -159,8 +160,8 @@ pub struct PinchEnd {
 macro_rules! pinch_events {
     ($($event:ty),*) => {$(
         impl Event<Mouse> for $event {
-            fn time(&self) -> u64 {
-                self.time
+            fn time(&self) -> InputTime {
+                InputTime::from_micros(self.time)
             }
 
             fn device(&self) -> MouseDevice {

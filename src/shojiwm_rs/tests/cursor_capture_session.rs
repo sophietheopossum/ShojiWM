@@ -9,7 +9,11 @@ use std::{cell::RefCell, rc::Rc};
 
 use common::mouse::{Motion, Mouse};
 use shojiwm_rs::{prelude::*, view::ManagedTransform};
-use smithay::{backend::input::InputEvent, input::pointer::MotionEvent, utils::SERIAL_COUNTER};
+use smithay::{
+    backend::input::{InputEvent, InputTime},
+    input::pointer::MotionEvent,
+    utils::SERIAL_COUNTER,
+};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, event_created_child,
     protocol::{wl_output, wl_pointer, wl_seat},
@@ -180,7 +184,7 @@ fn move_pointer(session: &mut common::Session, x: f64, y: f64) {
         &MotionEvent {
             location,
             serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
+            time: InputTime::from_millis(0),
         },
     );
     pointer.frame(state);
