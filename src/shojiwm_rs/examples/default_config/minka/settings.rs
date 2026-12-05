@@ -21,15 +21,9 @@ use std::{cell::RefCell, path::PathBuf};
 use serde_json::{Value, json};
 use shojiwm_rs::ipc::IpcServer;
 
-/// Config-schema revision handshake. Bump whenever the settings schema or the
-/// factories consuming it change, so MinkaConf can tell the running session
-/// predates the edit instead of silently half-applying. History: 1 = input +
-/// display scale; 2 = full display schema (position/mode/enabled/mirror/hdr);
-/// 3 = cursor theme + size; 4 = display subpixel layout; 5 =
-/// workspaces.enabled (virtual desktops on/off); 6 = `outputs.get` and
-/// `displays.try`/`keep`/`undo` (a display change on trial, undone unless
-/// kept, and undone when the client that asked goes away).
-const MINKA_CONFIG_REVISION: u32 = 6;
+// The revision, the file's place, the defaults and the desktops rule are in
+// `shared`, which MinkaConf and MinkaShell build too.
+use super::shared::{self, MINKA_CONFIG_REVISION};
 
 thread_local! {
     static ACTIVE: RefCell<Option<Value>> = const { RefCell::new(None) };
@@ -50,8 +44,10 @@ fn settings_path() -> PathBuf {
     if let Some(path) = TEST_PATH.with(|path| path.borrow().clone()) {
         return path;
     }
+    // With no HOME this is a path under the directory the compositor runs
+    // in, as it always was.
     let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/minka-settings.json")
+    shared::settings_path(std::path::Path::new(&home))
 }
 
 /// Tests read a file of their own, never Sophie's settings: a missing one
@@ -64,29 +60,8 @@ pub fn read_from_for_tests(path: PathBuf) {
     TRIAL.with(|trial| *trial.borrow_mut() = None);
 }
 
-/// 8/7/2026 defaults per Sophie: adaptive accel, natural scroll off.
-fn defaults() -> Value {
-    json!({
-        "input": {
-            "pointerAccel": 0.4,
-            "accelProfile": "adaptive",
-            "naturalScroll": false,
-            "touchpad": {
-                "naturalScroll": false,
-                "tapToClick": true,
-                "scrollMethod": "twoFinger",
-                "scrollFactor": 1,
-                "disableWhileTyping": false,
-            },
-            "keyboard": {
-                "layout": "us",
-                "variant": "",
-            },
-        },
-        "displays": {},
-    })
-}
-
+/// The file's settings, or the defaults (`shared::defaults`) when it cannot
+/// be read.
 fn load() -> Value {
     let path = settings_path();
     let parsed = std::fs::read_to_string(&path)
@@ -99,7 +74,7 @@ fn load() -> Value {
                 "minka-settings: using defaults (cannot read {}: {error})",
                 path.display()
             );
-            defaults()
+            shared::defaults()
         }
     }
 }
@@ -149,9 +124,10 @@ pub fn end_trial(keep: bool) {
 }
 
 /// Only an explicit `false` turns virtual desktops off; MinkaShell reads the
-/// same key to hide its desktop pills.
+/// same key to hide its desktop pills, by the same rule
+/// (`shared::workspaces_enabled`).
 pub fn workspaces_enabled() -> bool {
-    with_current(|settings| settings["workspaces"]["enabled"] != Value::Bool(false))
+    with_current(shared::workspaces_enabled)
 }
 
 /// MinkaConf's side of the IPC socket. `on_apply` runs after every

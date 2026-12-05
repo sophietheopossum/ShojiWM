@@ -4,6 +4,9 @@
 //! window manager must exist before anything that drives it).
 //!
 //! - `settings`: minka-settings.json (MinkaConf), `settings.*` IPC
+//! - `shared`: what this config and MinkaDE's apps must agree on (the
+//!   settings file's place, the revision, the defaults, the rules both
+//!   apply); the `minka-settings` crate builds the same file
 //! - `session`: environment, cursor, decoration mode, autostarted apps
 //! - `workspace_ipc`: the IPC socket: `workspaces.*`, `windows.*`, broadcasts
 //! - `keybinds`: key bindings, including the virtual-desktop keys
@@ -26,6 +29,7 @@ pub mod keybinds;
 pub mod rendering;
 pub mod session;
 pub mod settings;
+pub mod shared;
 pub mod tentative;
 pub mod wobbly;
 pub mod workspace_ipc;

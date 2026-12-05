@@ -25,12 +25,15 @@ use shojiwm_rs::{
     ssd::{HdmiLinkSnapshot, OutputTransformSnapshot, WaylandOutputSnapshot},
 };
 
-use super::{js_numbers, settings, tentative::Tentative, truthy};
-
-/// Lid-closed docked mode: while this output is connected, the built-in
-/// panels are off whatever the settings say.
-pub(crate) const DOCK: &str = "HDMI-A-1";
-pub(crate) const DOCKED_PANELS: [&str; 2] = ["eDP-1", "eDP-2"];
+// Lid-closed docked mode: while `DOCK` is connected, the built-in panels
+// (`DOCKED_PANELS`) are off whatever the settings say. The names are
+// `shared`'s, where MinkaConf's displays page reads them too.
+use super::{
+    js_numbers, settings,
+    shared::{DOCK, DOCKED_PANELS},
+    tentative::Tentative,
+    truthy,
+};
 
 const OUTPUT_SUBPIXELS: [&str; 6] = [
     "unknown",

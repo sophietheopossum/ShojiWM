@@ -5,7 +5,7 @@ use shojiwm_rs::{
     prelude::*, runtime_process::RuntimeProcessRestartPolicy, ssd::WindowDecorationModeSnapshot,
 };
 
-use super::settings;
+use super::{settings, shared};
 
 pub fn configure_session() {
     COMPOSITOR.env.apply([
@@ -23,9 +23,12 @@ pub fn configure_session() {
     COMPOSITOR.env.publish();
 
     // Fallback for a settings file with no cursor section; MinkaConf's
-    // choice replaces it straight away. Adwaita, as MinkaConf's default:
+    // choice replaces it straight away. Adwaita at 24, which is also
+    // MinkaConf's default (both are `shared`'s constants):
     // Bibata-Modern-Ice, the fallback until 29/11/2026, is not installed.
-    COMPOSITOR.cursor.configure("Adwaita", 24);
+    COMPOSITOR
+        .cursor
+        .configure(shared::CURSOR_THEME, shared::CURSOR_SIZE);
     apply_cursor_settings();
 
     COMPOSITOR.process.once(
@@ -61,23 +64,15 @@ pub fn configure_session() {
 pub fn apply_cursor_settings() {
     let cursor = settings::with_current(|settings| {
         let cursor = &settings["cursor"];
-        let theme = cursor["theme"]
-            .as_str()
-            .map(str::trim)
-            .filter(|theme| !theme.is_empty())?;
+        // The rules are `shared`'s, where MinkaConf reads them too: it works
+        // out from them which cursor this session runs.
+        let theme = shared::named_theme(&cursor["theme"])?;
         // A hand edit can leave any JSON here. The TypeScript SDK threw on a
         // size that is not a whole number from 1 to 512 and on a NUL in the
         // theme; the Rust one ignores those with a warning. Either way the
-        // cursor already set stays, and this checks the size before it
-        // becomes a u32.
-        let size = match &cursor["size"] {
-            serde_json::Value::Null => Some(24),
-            size => size
-                .as_f64()
-                .filter(|size| size.fract() == 0.0 && (1.0..=512.0).contains(size))
-                .map(|size| size as u32),
-        };
-        match size {
+        // cursor already set stays, and `cursor_size` checks the size before
+        // it becomes a u32.
+        match shared::cursor_size(&cursor["size"]) {
             Some(size) => Some((theme.to_owned(), size)),
             None => {
                 tracing::warn!("minka-settings: ignoring cursor size {}", cursor["size"]);
