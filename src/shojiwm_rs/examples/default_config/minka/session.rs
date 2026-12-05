@@ -23,8 +23,9 @@ pub fn configure_session() {
     COMPOSITOR.env.publish();
 
     // Fallback for a settings file with no cursor section; MinkaConf's
-    // choice replaces it straight away.
-    COMPOSITOR.cursor.configure("Bibata-Modern-Ice", 24);
+    // choice replaces it straight away. Adwaita, as MinkaConf's default:
+    // Bibata-Modern-Ice, the fallback until 29/11/2026, is not installed.
+    COMPOSITOR.cursor.configure("Adwaita", 24);
     apply_cursor_settings();
 
     COMPOSITOR.process.once(
