@@ -1,6 +1,7 @@
 //! What the compositor's config and MinkaDE's apps must agree on, in one
 //! file: where the settings file is, the revision the two shake hands on,
-//! the defaults, and the rules both sides apply to the same settings.
+//! the defaults, the rules both sides apply to the same settings, and how
+//! both write a whole number ([`whole_number`]).
 //!
 //! Two crates build this file: the config, as `minka::shared`, and MinkaDE's
 //! `minka-settings` crate, which names it by path (`minka-settings/src/
@@ -19,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{Value, json};
+use serde_json::{Number, Value, json};
 
 /// Config-schema revision handshake. Bump whenever the settings schema or the
 /// factories consuming it change, so MinkaConf can tell the running session
@@ -43,6 +44,48 @@ pub fn settings_path(home: &Path) -> PathBuf {
     home.join(SETTINGS_FILE)
 }
 
+/// 2^53, the size from which a float no longer holds every whole number.
+const WHOLE_BELOW: f64 = 9_007_199_254_740_992.0;
+
+/// The whole-number rule, for one number: the integer that a float which is
+/// whole and below 2^53 in size is written as (`1.0` is `1`, `-0.0` is `0`).
+/// `None` for a number that stays as it is: a fraction, a float of 2^53 or
+/// more, and a number that is held as an integer already, whatever its size.
+///
+/// This is the one copy of the rule. [`js_numbers`] walks a value with it for
+/// what the compositor sends, [`Fallback::value`] writes a default with it,
+/// and MinkaConf's store keeps and writes its numbers with it (its `tidy`,
+/// which also sorts keys), so a number is the same on both sides whichever
+/// way it was written.
+pub fn whole_number(number: &Number) -> Option<i64> {
+    number
+        .as_f64()
+        .filter(|float| number.is_f64() && float.fract() == 0.0 && float.abs() < WHOLE_BELOW)
+        .map(|float| float as i64)
+}
+
+/// Numbers as JavaScript's `JSON.stringify` writes them: whole numbers
+/// without a fraction (`100`, not `100.0`), so typed clients that read
+/// integers parse what the TypeScript config used to send. Every number of
+/// `value` is put through [`whole_number`], at any depth of its lists and
+/// objects. The config's modules call this as `minka::js_numbers`.
+pub fn js_numbers(mut value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Number(number) => {
+                if let Some(whole) = whole_number(number) {
+                    *value = Value::from(whole);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Object(fields) => fields.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut value);
+    value
+}
+
 /// A default, of the kind of value its key holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fallback {
@@ -52,15 +95,14 @@ pub enum Fallback {
 }
 
 impl Fallback {
-    /// The value. A whole number below 2^53 in size has no fraction (`1`,
-    /// never `1.0`), which is how `json!` writes one and how MinkaConf's
-    /// store keeps one (its `tidy`).
+    /// The value. A number is written by the whole-number rule
+    /// ([`whole_number`]): `1`, never `1.0`, which is how `json!` writes one
+    /// and how MinkaConf's store keeps one (its `tidy`).
     pub fn value(self) -> Value {
         match self {
-            Fallback::Number(n) if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 => {
-                Value::from(n as i64)
-            }
-            Fallback::Number(n) => Value::from(n),
+            // What is not a number at all (NaN, an infinity) is null before
+            // the rule sees it, as serde_json has it.
+            Fallback::Number(n) => js_numbers(Value::from(n)),
             Fallback::Bool(on) => Value::Bool(on),
             Fallback::Text(text) => Value::from(text),
         }
@@ -286,6 +328,138 @@ mod tests {
                 kinds,
                 "{value}"
             );
+        }
+    }
+
+    /// The number of a JSON value that is one.
+    fn number(value: Value) -> Number {
+        match value {
+            Value::Number(number) => number,
+            other => panic!("{other} is no number"),
+        }
+    }
+
+    #[test]
+    fn a_float_that_is_whole_and_below_2_53_in_size_is_written_as_an_integer() {
+        for (float, whole) in [
+            (1.0, 1),
+            (0.0, 0),
+            // Minus zero is zero.
+            (-0.0, 0),
+            (-3.0, -3),
+            (1e3, 1000),
+            // 2^53 - 1, the last float under the bound, on both sides.
+            (9_007_199_254_740_991.0, 9_007_199_254_740_991_i64),
+            (-9_007_199_254_740_991.0, -9_007_199_254_740_991_i64),
+        ] {
+            let float = number(json!(float));
+            assert!(float.is_f64(), "{float}");
+            assert_eq!(whole_number(&float), Some(whole), "{float}");
+        }
+    }
+
+    #[test]
+    fn a_fraction_and_a_float_of_2_53_or_more_stay_floats() {
+        for float in [
+            0.5,
+            -0.35,
+            1.25,
+            // 2^53 itself, on both sides: the bound is not inside the rule.
+            9_007_199_254_740_992.0,
+            -9_007_199_254_740_992.0,
+            // Whole, and above what an i64 holds.
+            1e19,
+            1e300,
+        ] {
+            assert_eq!(whole_number(&number(json!(float))), None, "{float}");
+            let walked = js_numbers(json!(float));
+            assert!(walked.is_f64(), "{float}");
+            assert_eq!(walked.as_f64(), Some(float));
+        }
+    }
+
+    #[test]
+    fn a_number_written_as_an_integer_is_left_as_it_is() {
+        for integer in [
+            json!(0),
+            json!(1),
+            json!(-1),
+            json!(100),
+            // Above 2^53, where a float would round it.
+            json!(9_007_199_254_740_993_u64),
+            json!(i64::MIN),
+            json!(i64::MAX),
+            // Above what an i64 holds.
+            json!(u64::MAX),
+        ] {
+            assert_eq!(whole_number(&number(integer.clone())), None, "{integer}");
+            let walked = js_numbers(integer.clone());
+            assert_eq!(walked, integer);
+            assert_eq!(walked.to_string(), integer.to_string());
+        }
+        assert_eq!(
+            js_numbers(json!(u64::MAX)).to_string(),
+            "18446744073709551615"
+        );
+    }
+
+    #[test]
+    fn js_numbers_walks_lists_and_objects_to_any_depth() {
+        // One number at a time, as its text: what a client parses.
+        for (value, text) in [
+            (json!(1.0), "1"),
+            (json!(-0.0), "0"),
+            (json!(0.5), "0.5"),
+            (json!(100.0), "100"),
+            (json!(9_007_199_254_740_991.0), "9007199254740991"),
+            (json!(7), "7"),
+        ] {
+            let walked = js_numbers(value.clone());
+            assert_eq!(walked.to_string(), text, "{value}");
+            assert_eq!(walked.is_f64(), text.contains('.'), "{value}");
+        }
+        // A float of 2^53 is still a float (serde_json writes it `...992.0`).
+        assert!(js_numbers(json!(9_007_199_254_740_992.0)).is_f64());
+
+        // Lists in lists, with what is no number left alone.
+        assert_eq!(
+            js_numbers(json!([2.0, 2.5, [3.0, [-4.0, "5.0"]], null, true, "6.0"])).to_string(),
+            r#"[2,2.5,[3,[-4,"5.0"]],null,true,"6.0"]"#
+        );
+        // Objects in objects, and lists and objects in each other.
+        let walked = js_numbers(json!({
+            "x": 100.0,
+            "scale": 1.25,
+            "rect": { "width": 1920.0, "height": 515.0, "inner": { "y": -20.0 } },
+            "windows": [{ "id": 3.0, "at": [10.0, 0.5] }, { "id": 4 }],
+            "title": "1.0",
+        }));
+        assert_eq!(
+            walked,
+            json!({
+                "x": 100,
+                "scale": 1.25,
+                "rect": { "width": 1920, "height": 515, "inner": { "y": -20 } },
+                "windows": [{ "id": 3, "at": [10, 0.5] }, { "id": 4 }],
+                "title": "1.0",
+            })
+        );
+        // An integer and a float of the same worth are not equal as JSON
+        // values, so the comparison above did see each number's kind; these
+        // say so number by number.
+        assert_ne!(json!(100.0), json!(100));
+        assert!(walked["x"].is_u64());
+        assert!(walked["rect"]["inner"]["y"].is_i64());
+        assert!(walked["rect"]["width"].is_u64());
+        assert!(walked["windows"][0]["id"].is_u64());
+        assert!(walked["windows"][0]["at"][0].is_u64());
+        assert!(walked["windows"][0]["at"][1].is_f64());
+        assert!(walked["scale"].is_f64());
+        assert_eq!(walked["title"], json!("1.0"));
+        assert_eq!(walked["rect"].to_string().matches(".0").count(), 0);
+        // What is no list, object or number is as it was.
+        for other in [Value::Null, json!(true), json!("1.0"), json!([]), json!({})] {
+            assert_eq!(js_numbers(other.clone()), other);
         }
     }
 

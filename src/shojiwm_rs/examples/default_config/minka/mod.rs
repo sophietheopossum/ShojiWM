@@ -6,7 +6,8 @@
 //! - `settings`: minka-settings.json (MinkaConf), `settings.*` IPC
 //! - `shared`: what this config and MinkaDE's apps must agree on (the
 //!   settings file's place, the revision, the defaults, the rules both
-//!   apply); the `minka-settings` crate builds the same file
+//!   apply, how a whole number is written); the `minka-settings` crate
+//!   builds the same file
 //! - `session`: environment, cursor, decoration mode, autostarted apps
 //! - `workspace_ipc`: the IPC socket: `workspaces.*`, `windows.*`, broadcasts
 //! - `keybinds`: key bindings, including the virtual-desktop keys
@@ -39,26 +40,10 @@ use shojiwm_rs::prelude::Rect;
 
 /// Numbers as JavaScript's `JSON.stringify` writes them: whole numbers
 /// without a fraction (`100`, not `100.0`), so typed clients that read
-/// integers parse what the TypeScript config used to send.
-pub fn js_numbers(mut value: Value) -> Value {
-    fn walk(value: &mut Value) {
-        match value {
-            Value::Number(number) => {
-                if let Some(float) = number.as_f64().filter(|_| number.is_f64())
-                    && float.fract() == 0.0
-                    && float.abs() < 9_007_199_254_740_992.0
-                {
-                    *value = Value::from(float as i64);
-                }
-            }
-            Value::Array(items) => items.iter_mut().for_each(walk),
-            Value::Object(fields) => fields.values_mut().for_each(walk),
-            _ => {}
-        }
-    }
-    walk(&mut value);
-    value
-}
+/// integers parse what the TypeScript config used to send. The rule is
+/// written in `shared`, once, since MinkaConf's store keeps its numbers by
+/// it too; this is the name the config's modules call it by.
+pub use shared::js_numbers;
 
 /// JavaScript truthiness, for settings the TypeScript config tested that way.
 pub fn truthy(value: &Value) -> bool {
