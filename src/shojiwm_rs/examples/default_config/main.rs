@@ -35,7 +35,7 @@ use crate::{
     flip_3d::create_flip_3d,
     minka::{
         animation_activity::AnimationActivity, decoration, displays, events, input, keybinds,
-        rendering, session, settings, wobbly, workspace_ipc,
+        rendering, session, settings, tentative, wobbly, workspace_ipc,
     },
     window_grid::create_window_grid,
     window_manager::WindowManager,
@@ -113,6 +113,10 @@ fn setup() {
             COMPOSITOR.output.reconfigure();
             session::apply_cursor_settings();
         });
+        // MinkaConf's displays page: the outputs as it shows them, and a
+        // display change on trial, undone unless it is kept.
+        let trial = tentative::serve_tentative(server);
+        displays::serve_outputs(server, &trial);
     }
 
     // Shared with rendering, decoration and the animations themselves, so
@@ -154,6 +158,10 @@ mod tests {
 
     /// The TypeScript config's scenario tests, ported.
     mod parity;
+
+    /// `outputs.get`, the display change on trial and the cursor fallback,
+    /// end to end (revision 6).
+    mod display_trial;
 
     pub(crate) fn output(name: &str, x: i32) -> WaylandOutputSnapshot {
         WaylandOutputSnapshot {

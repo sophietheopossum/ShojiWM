@@ -22,7 +22,8 @@
 //!
 //! Served elsewhere on the same socket: `dock.proximity` (dock), `ui.startMenu`
 //! and `ui.minkashot` (keybinds), `minka.revision` and `settings.*`
-//! (settings).
+//! (settings), `outputs.get` (displays), `displays.try`, `displays.keep` and
+//! `displays.undo` (tentative).
 
 use std::{
     cell::{Cell, RefCell},

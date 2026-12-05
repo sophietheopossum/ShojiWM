@@ -32,16 +32,17 @@ use shojiwm_rs::{
 
 use super::*;
 
-/// The config under test, and the host it publishes to.
-struct Session {
+/// The config under test, and the host it publishes to. Shared with
+/// display_trial.rs.
+pub(super) struct Session {
     runtime: RuntimeHandle,
-    host: RuntimeHost,
+    pub(super) host: RuntimeHost,
     /// The session's XDG_RUNTIME_DIR.
     dir: PathBuf,
     /// Where the config's IPC server listens.
-    socket: PathBuf,
+    pub(super) socket: PathBuf,
     /// The minka-settings.json the config reads.
-    settings: PathBuf,
+    pub(super) settings: PathBuf,
 }
 
 impl Deref for Session {
@@ -85,7 +86,7 @@ fn session(tiled: bool) -> Session {
 }
 
 /// [`session`], reading `settings` as its minka-settings.json.
-fn session_with(tiled: bool, settings: Option<&Value>) -> Session {
+pub(super) fn session_with(tiled: bool, settings: Option<&Value>) -> Session {
     let dir = std::env::temp_dir().join(format!(
         "shojiwm-parity-{}-{}",
         std::process::id(),
@@ -195,7 +196,7 @@ fn swipe(
 
 impl Session {
     /// Last message `pick` accepts among those published so far.
-    fn published<T>(&self, pick: impl Fn(HostMessage) -> Option<T>) -> Option<T> {
+    pub(super) fn published<T>(&self, pick: impl Fn(HostMessage) -> Option<T>) -> Option<T> {
         std::iter::from_fn(|| self.host.pop())
             .filter_map(pick)
             .last()
@@ -266,17 +267,17 @@ impl Session {
 
 /// A client of the config's IPC server. Requests reach the config through a
 /// channel drained at the start of each compositor turn, so every wait turns
-/// the runtime over.
-struct Client {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+/// the runtime over. Shared with display_trial.rs.
+pub(super) struct Client {
+    pub(super) reader: BufReader<UnixStream>,
+    pub(super) writer: UnixStream,
     next_id: u64,
     /// A line whose end has not arrived yet.
     partial: String,
 }
 
 impl Client {
-    fn connect(path: &Path) -> Self {
+    pub(super) fn connect(path: &Path) -> Self {
         let stream = UnixStream::connect(path).expect("config IPC should accept");
         stream
             .set_read_timeout(Some(Duration::from_millis(10)))
@@ -289,14 +290,18 @@ impl Client {
         }
     }
 
-    fn send(&mut self, frame: Value) {
+    pub(super) fn send(&mut self, frame: Value) {
         self.writer
             .write_all(format!("{frame}\n").as_bytes())
             .expect("frame should be written");
     }
 
     /// The next line, or `None` once `wait` passes without one.
-    fn next_line(&mut self, runtime: &mut RuntimeHandle, wait: Duration) -> Option<Value> {
+    pub(super) fn next_line(
+        &mut self,
+        runtime: &mut RuntimeHandle,
+        wait: Duration,
+    ) -> Option<Value> {
         let deadline = Instant::now() + wait;
         loop {
             runtime
@@ -319,7 +324,12 @@ impl Client {
         }
     }
 
-    fn request(&mut self, runtime: &mut RuntimeHandle, method: &str, params: Value) -> Value {
+    pub(super) fn request(
+        &mut self,
+        runtime: &mut RuntimeHandle,
+        method: &str,
+        params: Value,
+    ) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({ "id": id, "method": method, "params": params }));
@@ -334,7 +344,7 @@ impl Client {
     }
 
     /// Lines until the socket stays quiet for 400 ms.
-    fn drain(&mut self, runtime: &mut RuntimeHandle) -> Vec<Value> {
+    pub(super) fn drain(&mut self, runtime: &mut RuntimeHandle) -> Vec<Value> {
         std::iter::from_fn(|| self.next_line(runtime, Duration::from_millis(400))).collect()
     }
 }

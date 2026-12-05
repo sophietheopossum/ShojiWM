@@ -7,7 +7,9 @@
 //! - `session`: environment, cursor, decoration mode, autostarted apps
 //! - `workspace_ipc`: the IPC socket: `workspaces.*`, `windows.*`, broadcasts
 //! - `keybinds`: key bindings, including the virtual-desktop keys
-//! - `displays`: output layout; `input`: pointer, keyboard and gestures
+//! - `displays`: output layout, `outputs.get`; `input`: pointer, keyboard and
+//!   gestures
+//! - `tentative`: a display change on trial (`displays.try`/`keep`/`undo`)
 //! - `rendering`: blur effects and surface policy
 //! - `events`: compositor events to the window manager; `dock`: proximity
 //! - `decoration`: window chrome and drag tabs
@@ -24,6 +26,7 @@ pub mod keybinds;
 pub mod rendering;
 pub mod session;
 pub mod settings;
+pub mod tentative;
 pub mod wobbly;
 pub mod workspace_ipc;
 
