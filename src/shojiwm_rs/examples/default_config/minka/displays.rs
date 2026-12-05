@@ -8,12 +8,16 @@
 //! handed the compositor, then parsed into `RuntimeOutputConfig`. So an unset
 //! key stays absent (the compositor then falls back to EDID and its own
 //! constants rather than to 0), and a key the compositor build does not know
-//! (the HDR ones, on a build without the HDR pipeline) is ignored instead of
-//! failing to compile.
+//! (`hdr`, on a build without the HDR pipeline) is ignored instead of failing
+//! to compile.
+//!
+//! `outputs.get` (MinkaConf's displays page, revision 6) is the outputs as
+//! the compositor reports them, with what this config asked of each and the
+//! compositor's own link maths for every mode.
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use shojiwm_rs::{config::RuntimeOutputConfig, prelude::*};
 
 use super::{js_numbers, settings, truthy};
@@ -51,6 +55,44 @@ fn display_entry(name: &str, entry: &Value) -> Value {
             draft["subpixel"] = subpixel;
         }
         return draft;
+/// The settings' names for the display's real luminances, and the
+/// compositor's names for them inside `hdr`.
+const HDR_LUMINANCES: [(&str, &str); 2] = [
+    ("hdrMaxLuminance", "maxLuminance"),
+    ("hdrMinLuminance", "minLuminance"),
+];
+
+/// The compositor's `hdr` for a settings entry: the switch alone, or, when
+/// the entry states a luminance, the compositor's options object with the
+/// switch as `enabled`. A luminance that is unset is left out: the
+/// compositor falls back to EDID, then to its own constants, so an absent
+/// key must stay absent rather than become 0. One that is not a number is
+/// dropped, because it would fail the whole entry rather than just this key.
+///
+/// Until 30/11/2026 the luminances were written beside `hdr`, under the
+/// settings' names, where the compositor has read nothing since it moved
+/// them into `hdr` (bca93f67, 10/10/2026).
+fn hdr_setting(name: &str, entry: &Value) -> Value {
+    let enabled = entry["hdr"] == Value::Bool(true);
+    let mut options = Map::new();
+    for (setting, key) in HDR_LUMINANCES {
+        match &entry[setting] {
+            Value::Null => {}
+            luminance @ Value::Number(_) => {
+                options.insert(key.to_owned(), luminance.clone());
+            }
+            other => {
+                tracing::warn!("minka-settings: ignoring {setting} for {name}: {other}");
+            }
+        }
+    }
+    if options.is_empty() {
+        return json!(enabled);
+    }
+    options.insert("enabled".to_owned(), json!(enabled));
+    Value::Object(options)
+}
+
     }
     let resolution = match &entry["resolution"] {
         Value::Null => json!("best"),
@@ -69,16 +111,9 @@ fn display_entry(name: &str, entry: &Value) -> Value {
         "resolution": resolution,
         "position": position,
         "scale": scale,
-        "hdr": entry["hdr"] == Value::Bool(true),
+        "hdr": hdr_setting(name, entry),
     });
-    // Left out when unset: the compositor falls back to EDID, then to its
-    // own constants, so an absent key must stay absent rather than become 0.
-    for key in ["hdrMaxLuminance", "hdrMinLuminance"] {
-        if !entry[key].is_null() {
-            draft[key] = entry[key].clone();
-        }
-    }
-    // Left out when unset too: the compositor keeps the layout the kernel
+    // Left out when unset: the compositor keeps the layout the kernel
     // reported.
     if let Some(subpixel) = subpixel_setting(name, &entry["subpixel"]) {
         draft["subpixel"] = subpixel;
@@ -225,8 +260,11 @@ mod tests {
             settings["displays"]["eDP-1"]["position"],
             json!({ "x": 192, "y": 1080 })
         );
-        assert_eq!(drafts["HDMI-A-3"]["hdrMaxLuminance"], json!(600));
-        assert!(drafts["eDP-1"].get("hdrMaxLuminance").is_none());
+        assert_eq!(
+            drafts["HDMI-A-3"]["hdr"],
+            json!({ "enabled": true, "maxLuminance": 600 })
+        );
+        assert_eq!(drafts["eDP-1"]["hdr"], json!(false));
 
         let config: RuntimeOutputConfig =
             serde_json::from_value(js_numbers(drafts["eDP-1"].clone())).expect("a valid entry");
