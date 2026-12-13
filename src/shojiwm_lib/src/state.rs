@@ -1207,26 +1207,24 @@ impl ShojiWM {
     }
 
     fn exclusive_layer_focus_surface(&self) -> Option<WlSurface> {
-        let target_layers = [
-            WlrLayer::Overlay,
-            WlrLayer::Top,
-            WlrLayer::Bottom,
-            WlrLayer::Background,
-        ];
-
+        // Every window snapshot asks this, several times a frame. So an
+        // output's layers are walked once, not once per shell layer, each
+        // layer's state is read once, and its geometry is looked up only
+        // when it wants the keyboard exclusively, which most never do.
         self.space.outputs().find_map(|output| {
             let layers = layer_map_for_output(output);
-            target_layers.iter().find_map(|target_layer| {
-                layers.layers_on(*target_layer).find_map(|layer| {
-                    let mapped = layers.layer_geometry(layer).is_some();
-                    (mapped
-                        && matches!(
-                            layer.cached_state().keyboard_interactivity,
-                            smithay::wayland::shell::wlr_layer::KeyboardInteractivity::Exclusive
-                        ))
-                    .then(|| layer.wl_surface().clone())
-                })
-            })
+            most_forward_layer(layers.layers().filter_map(|layer| {
+                let (keyboard_interactivity, shell_layer) = layer
+                    .layer_surface()
+                    .with_cached_state(|state| (state.keyboard_interactivity, state.layer));
+                let exclusive = matches!(
+                    keyboard_interactivity,
+                    smithay::wayland::shell::wlr_layer::KeyboardInteractivity::Exclusive
+                );
+                (exclusive && layers.layer_geometry(layer).is_some())
+                    .then_some((shell_layer, layer))
+            }))
+            .map(|layer| layer.wl_surface().clone())
         })
     }
 
@@ -6612,6 +6610,83 @@ fn frame_scheduler_tick(
     }
     let due = next_due_ms.is_some_and(|due_ms| due_ms <= frame_time_ms + 0.5);
     (scheduler_enabled && due).then_some(false)
+}
+
+/// Shell layers, the most forward first.
+const SHELL_LAYERS_FORWARD_FIRST: [WlrLayer; 4] = [
+    WlrLayer::Overlay,
+    WlrLayer::Top,
+    WlrLayer::Bottom,
+    WlrLayer::Background,
+];
+
+/// Of `candidates`, each with the shell layer it is on, the first one on the
+/// most forward shell layer that has any: what a walk over the overlay
+/// layer, then the top, the bottom and the background finds first, in one
+/// pass. (`min_by_key` returns the first of several equal minimums.)
+fn most_forward_layer<T>(candidates: impl Iterator<Item = (WlrLayer, T)>) -> Option<T> {
+    candidates
+        .filter_map(|(shell_layer, candidate)| {
+            let rank = SHELL_LAYERS_FORWARD_FIRST
+                .iter()
+                .position(|layer| *layer == shell_layer)?;
+            Some((rank, candidate))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, candidate)| candidate)
+}
+
+#[cfg(test)]
+mod most_forward_layer_tests {
+    use super::{SHELL_LAYERS_FORWARD_FIRST, WlrLayer, most_forward_layer};
+
+    /// The walk this replaced: each shell layer in turn, the most forward
+    /// first, and in each the first candidate on it.
+    fn one_walk_per_shell_layer(candidates: &[(WlrLayer, usize)]) -> Option<usize> {
+        SHELL_LAYERS_FORWARD_FIRST.iter().find_map(|target| {
+            candidates
+                .iter()
+                .find(|(shell_layer, _)| shell_layer == target)
+                .map(|(_, index)| *index)
+        })
+    }
+
+    #[test]
+    fn one_pass_finds_what_a_walk_per_shell_layer_found() {
+        // Every arrangement of up to five candidates over the four layers.
+        for count in 0..=5_u32 {
+            for arrangement in 0..4_usize.pow(count) {
+                let candidates = (0..count as usize)
+                    .map(|index| {
+                        let layer = SHELL_LAYERS_FORWARD_FIRST[(arrangement >> (2 * index)) % 4];
+                        (layer, index)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    most_forward_layer(candidates.iter().copied()),
+                    one_walk_per_shell_layer(&candidates),
+                    "{candidates:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_of_two_on_one_shell_layer_wins() {
+        let candidates = [
+            (WlrLayer::Bottom, "wallpaper picker"),
+            (WlrLayer::Top, "first menu"),
+            (WlrLayer::Top, "second menu"),
+        ];
+        assert_eq!(
+            most_forward_layer(candidates.into_iter()),
+            Some("first menu")
+        );
+        assert_eq!(
+            most_forward_layer(std::iter::empty::<(WlrLayer, ())>()),
+            None
+        );
+    }
 }
 
 #[cfg(test)]
