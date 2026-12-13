@@ -114,13 +114,11 @@ const TTY_FRAME_FLAGS: FrameFlags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
     .union(FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT);
 
 fn frame_liveness_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_FRAME_LIVENESS_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_FRAME_LIVENESS_DEBUG")
 }
 
 fn output_render_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_OUTPUT_RENDER_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_OUTPUT_RENDER_DEBUG")
 }
 
 /// An output with `directScanout: false` composites every frame: no client buffer goes onto
@@ -140,13 +138,11 @@ fn with_direct_scanout_setting(
 }
 
 fn overlay_planes_disabled() -> bool {
-    std::env::var_os("SHOJI_DISABLE_OVERLAY_PLANES")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_DISABLE_OVERLAY_PLANES")
 }
 
 fn direct_scanout_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_DIRECT_SCANOUT_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_DIRECT_SCANOUT_DEBUG")
 }
 
 fn direct_scanout_debug_log_allowed(output_name: &str) -> bool {
@@ -169,53 +165,39 @@ fn direct_scanout_debug_log_allowed(output_name: &str) -> bool {
 }
 
 fn window_effect_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_WINDOW_EFFECT_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_WINDOW_EFFECT_DEBUG")
 }
 
 fn managed_rect_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_MANAGED_RECT_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_MANAGED_RECT_DEBUG")
 }
 
 fn kinetic_scroll_trace_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_KINETIC_SCROLL_TRACE")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_KINETIC_SCROLL_TRACE")
 }
 
 fn animation_timing_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_ANIMATION_TIMING_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_ANIMATION_TIMING_DEBUG")
 }
 
 fn animation_spike_threshold_ms() -> f64 {
-    std::env::var("SHOJI_ANIMATION_SPIKE_THRESHOLD_MS")
-        .ok()
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| *value > 0.0)
-        .unwrap_or(12.0)
+    crate::env_positive!("SHOJI_ANIMATION_SPIKE_THRESHOLD_MS", 12.0)
 }
 
 fn animation_gap_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_ANIMATION_GAP_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_ANIMATION_GAP_DEBUG")
 }
 
 fn animation_gap_threshold_ms() -> f64 {
-    std::env::var("SHOJI_ANIMATION_GAP_THRESHOLD_MS")
-        .ok()
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| *value > 0.0)
-        .unwrap_or(80.0)
+    crate::env_positive!("SHOJI_ANIMATION_GAP_THRESHOLD_MS", 80.0)
 }
 
 fn browser_cpu_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_BROWSER_CPU_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_BROWSER_CPU_DEBUG")
 }
 
 fn mpv_frame_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_MPV_FRAME_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_MPV_FRAME_DEBUG")
 }
 
 /// Flip observations kept per output for `vblank_grid`.
@@ -530,8 +512,7 @@ fn record_animation_gap(label: &str, key: &str, now: Instant) -> Option<f64> {
 }
 
 fn clipped_transform_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_CLIPPED_TRANSFORM_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_CLIPPED_TRANSFORM_DEBUG")
 }
 
 type GbmDrmOutput = DrmOutput<
@@ -788,7 +769,7 @@ fn describe_underlying_storage(storage: Option<UnderlyingStorage<'_>>) -> String
 /// client's `wp_tearing_control` hint. Intended for testing tearing on clients
 /// (or XWayland proxies) that don't advertise the hint.
 fn tearing_force_enabled() -> bool {
-    std::env::var_os("SHOJI_FORCE_TEARING").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_FORCE_TEARING")
 }
 
 #[allow(clippy::type_complexity)]
@@ -802,9 +783,7 @@ fn present_rate_state_map() -> &'static Mutex<HashMap<String, (u32, Instant)>> {
 /// rate (vs. the output mode's refresh) to tell apart "compositor presents at
 /// 60 Hz" from "client renders at 60 fps".
 fn note_present_rate(output_name: &str) {
-    if !std::env::var_os("SHOJI_PRESENT_RATE_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
-    {
+    if !crate::env_switch!("SHOJI_PRESENT_RATE_DEBUG") {
         return;
     }
     let Ok(mut guard) = present_rate_state_map().lock() else {
@@ -16585,14 +16564,13 @@ fn tty_window_stack_elements(
                             } else {
                                 None
                             };
-                            let pre_transform_geometry =
-                                if std::env::var_os("SHOJI_GAP_DEBUG").is_some() {
-                                    Some(smithay::backend::renderer::element::Element::geometry(
-                                        &element, scale,
-                                    ))
-                                } else {
-                                    None
-                                };
+                            let pre_transform_geometry = if crate::env_flag!("SHOJI_GAP_DEBUG") {
+                                Some(smithay::backend::renderer::element::Element::geometry(
+                                    &element, scale,
+                                ))
+                            } else {
+                                None
+                            };
                             let items = transform_decoration_elements(
                                 vec![element],
                                 root_origin,
@@ -17515,12 +17493,17 @@ fn tty_window_stack_elements(
                             "gap debug tty raw surface elements"
                         );
                     }
-                    let expand_px = std::env::var_os("SHOJI_GAP_EXPAND_RAW_EDGE")
-                        .and_then(|value| {
-                            value.to_str().and_then(|value| value.parse::<i32>().ok())
-                        })
-                        .unwrap_or(0)
-                        .max(0);
+                    // Read for every window of every frame, and almost never set.
+                    let expand_px = if crate::env_flag!("SHOJI_GAP_EXPAND_RAW_EDGE") {
+                        std::env::var_os("SHOJI_GAP_EXPAND_RAW_EDGE")
+                            .and_then(|value| {
+                                value.to_str().and_then(|value| value.parse::<i32>().ok())
+                            })
+                            .unwrap_or(0)
+                            .max(0)
+                    } else {
+                        0
+                    };
                     if expand_px == 0 {
                         raw_elements
                             .into_iter()

@@ -28,8 +28,7 @@ fn layer_focus_debug_enabled() -> bool {
 }
 
 fn layer_popup_root_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_LAYER_POPUP_ROOT_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_LAYER_POPUP_ROOT_DEBUG")
 }
 
 impl WlrLayerShellHandler for ShojiWM {

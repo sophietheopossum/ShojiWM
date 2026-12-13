@@ -209,16 +209,15 @@ fn raw_or_color_converted(
 }
 
 fn popup_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_POPUP_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_POPUP_DEBUG")
 }
 
 fn gap_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_GAP_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_GAP_DEBUG")
 }
 
 fn clip_selection_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_CLIP_SELECTION_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_CLIP_SELECTION_DEBUG")
 }
 
 fn clip_selection_debug_allowed(root_key: &str, app_id: Option<&str>) -> bool {

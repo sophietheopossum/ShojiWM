@@ -96,8 +96,7 @@ pub(crate) fn capture_live_snapshot_for_close(
 }
 
 fn tty_maintenance_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_TTY_MAINTENANCE_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_TTY_MAINTENANCE_DEBUG")
 }
 
 fn run_winit(runtime: crate::runtime_api::RuntimeBoot) -> Result<(), Box<dyn std::error::Error>> {

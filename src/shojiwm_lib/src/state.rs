@@ -262,8 +262,7 @@ pub struct PendingLayerSurface {
 }
 
 fn popup_lifecycle_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_POPUP_LIFECYCLE_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_POPUP_LIFECYCLE_DEBUG")
 }
 
 /// Latency diagnostic (`SHOJI_LATENCY_TRACE=1`), used to break down the
@@ -1846,11 +1845,9 @@ impl ShojiWM {
         };
 
         let damage_blink_enabled = std::env::args().any(|arg| arg == "--damage-blink")
-            || std::env::var_os("SHOJI_DAMAGE_BLINK")
-                .is_some_and(|value| value != "0" && !value.is_empty());
+            || crate::env_switch!("SHOJI_DAMAGE_BLINK");
         let force_full_damage = std::env::args().any(|arg| arg == "--force-full-damage")
-            || std::env::var_os("SHOJI_FORCE_FULL_DAMAGE")
-                .is_some_and(|value| value != "0" && !value.is_empty());
+            || crate::env_switch!("SHOJI_FORCE_FULL_DAMAGE");
 
         let (async_asset_tx, async_asset_rx) = channel();
         let async_asset_job_sender = spawn_async_asset_worker(async_asset_tx);
@@ -5736,9 +5733,7 @@ impl ShojiWM {
         if crate::frame_stats::debugging() {
             crate::frame_stats::record_redraw_request(caller, self.space.outputs().map(Output::name));
         }
-        if std::env::var_os("SHOJI_REDRAW_STATS")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-        {
+        if crate::env_switch!("SHOJI_REDRAW_STATS") {
             let key = format!("{}:{}", caller.file(), caller.line());
             *self.redraw_reason_counts.entry(key).or_default() += 1;
 
@@ -5766,10 +5761,7 @@ impl ShojiWM {
             }
         }
 
-        if !self.needs_redraw
-            && std::env::var_os("SHOJI_REDRAW_REASON_DEBUG")
-                .is_some_and(|value| value != "0" && !value.is_empty())
-        {
+        if !self.needs_redraw && crate::env_switch!("SHOJI_REDRAW_REASON_DEBUG") {
             info!(
                 caller_file = caller.file(),
                 caller_line = caller.line(),

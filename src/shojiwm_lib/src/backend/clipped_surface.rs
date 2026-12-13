@@ -355,10 +355,7 @@ pub fn needs_color_conversion(image_description: Option<crate::color::ImageDescr
 }
 
 fn clipped_uniforms_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_CLIPPED_UNIFORMS_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
-        || std::env::var_os("SHOJI_GAP_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_CLIPPED_UNIFORMS_DEBUG") || crate::env_switch!("SHOJI_GAP_DEBUG")
 }
 
 impl ClippedSurfaceElement {
@@ -1106,9 +1103,7 @@ impl RenderElement<GlesRenderer> for ClippedSurfaceElement {
         match &self.inner {
             ClippedSurfaceInner::Mapped(inner) => {
                 let uniforms = self.uniforms();
-                if std::env::var_os("SHOJI_GAP_DEBUG")
-                    .is_some_and(|value| value != "0" && !value.is_empty())
-                {
+                if crate::env_switch!("SHOJI_GAP_DEBUG") {
                     let view = inner.view();
                     let view_dst_pixels = (
                         view.dst.w.max(0) as f64 * self.output_scale as f64,
@@ -1165,9 +1160,7 @@ impl RenderElement<GlesRenderer> for ClippedSurfaceElement {
                     ),
                 };
                 frame.clear_tex_program_override();
-                if std::env::var_os("SHOJI_GAP_DEBUG")
-                    .is_some_and(|value| value != "0" && !value.is_empty())
-                {
+                if crate::env_switch!("SHOJI_GAP_DEBUG") {
                     tracing::info!(
                         debug_label = self.debug_label(),
                         src = ?src,

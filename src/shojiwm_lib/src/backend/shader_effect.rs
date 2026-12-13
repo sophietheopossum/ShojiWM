@@ -502,9 +502,7 @@ impl Default for SnapshotFallbackDebugState {
 fn snapshot_fallback_debug_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        gpu_timing_debug_enabled()
-            || std::env::var_os("SHOJI_SNAPSHOT_FALLBACK_DEBUG")
-                .is_some_and(|value| value != "0" && !value.is_empty())
+        gpu_timing_debug_enabled() || crate::env_switch!("SHOJI_SNAPSHOT_FALLBACK_DEBUG")
     })
 }
 
@@ -716,18 +714,13 @@ impl GpuTimingState {
 
 pub(crate) fn gpu_timing_debug_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_GPU_TIMING_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_GPU_TIMING_DEBUG"))
 }
 
 pub(crate) fn gpu_element_timing_debug_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        gpu_timing_debug_enabled()
-            && std::env::var_os("SHOJI_GPU_ELEMENT_TIMING_DEBUG")
-                .is_some_and(|value| value != "0" && !value.is_empty())
+        gpu_timing_debug_enabled() && crate::env_switch!("SHOJI_GPU_ELEMENT_TIMING_DEBUG")
     })
 }
 
@@ -1698,10 +1691,7 @@ impl EffectSourceSignatures {
 /// quickest way to tell that apart from any other rendering problem.
 fn render_to_if_dirty_forced() -> bool {
     static FORCED: OnceLock<bool> = OnceLock::new();
-    *FORCED.get_or_init(|| {
-        std::env::var_os("SHOJI_RENDER_TO_IF_DIRTY_ALWAYS")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *FORCED.get_or_init(|| crate::env_switch!("SHOJI_RENDER_TO_IF_DIRTY_ALWAYS"))
 }
 
 /// `None` when any declared dependency has no known signature (treated as always dirty).

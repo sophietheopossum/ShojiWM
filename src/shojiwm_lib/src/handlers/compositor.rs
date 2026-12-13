@@ -40,22 +40,19 @@ fn commit_rate_debug_enabled() -> bool {
 }
 
 fn mpv_frame_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_MPV_FRAME_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_MPV_FRAME_DEBUG")
 }
 
 fn frame_liveness_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_FRAME_LIVENESS_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_FRAME_LIVENESS_DEBUG")
 }
 
 fn browser_geometry_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_BROWSER_GEOMETRY_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_BROWSER_GEOMETRY_DEBUG")
 }
 
 fn x11_browser_cpu_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_X11_BROWSER_CPU_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_X11_BROWSER_CPU_DEBUG")
 }
 
 fn xwayland_cursor_scale_override(

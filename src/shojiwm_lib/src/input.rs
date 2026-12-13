@@ -227,12 +227,11 @@ impl ShojiWM {
 }
 
 fn unfocused_popup_focus_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_UNFOCUSED_POPUP_FOCUS_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_UNFOCUSED_POPUP_FOCUS_DEBUG")
 }
 
 fn stack_hit_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_STACK_HIT_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_STACK_HIT_DEBUG")
 }
 
 impl ShojiWM {

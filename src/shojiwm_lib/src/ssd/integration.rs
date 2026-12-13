@@ -508,40 +508,28 @@ fn handler_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_SSD_HANDLER_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_SSD_HANDLER_DEBUG"))
 }
 
 fn animation_timing_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_ANIMATION_TIMING_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_ANIMATION_TIMING_DEBUG"))
 }
 
 fn managed_rect_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_MANAGED_RECT_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_MANAGED_RECT_DEBUG"))
 }
 
 fn managed_rect_path_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_MANAGED_RECT_PATH_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_MANAGED_RECT_PATH_DEBUG"))
 }
 
 fn runtime_dirty_debug_enabled() -> bool {
@@ -559,10 +547,7 @@ fn minimize_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_MINIMIZE_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_MINIMIZE_DEBUG"))
 }
 
 /// `SHOJI_ANIMATION_DEBUG=1` traces every schedule / cancel / per-frame advance
@@ -572,29 +557,21 @@ fn managed_animation_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_ANIMATION_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_ANIMATION_DEBUG"))
 }
 
 fn hot_reload_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_HOT_RELOAD_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_HOT_RELOAD_DEBUG"))
 }
 
 fn label_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_LABEL_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_LABEL_DEBUG"))
 }
 
 #[derive(Default)]
@@ -698,10 +675,7 @@ fn animation_gap_debug_enabled() -> bool {
     use std::sync::OnceLock;
 
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("SHOJI_ANIMATION_GAP_DEBUG")
-            .is_some_and(|value| value != "0" && !value.is_empty())
-    })
+    *ENABLED.get_or_init(|| crate::env_switch!("SHOJI_ANIMATION_GAP_DEBUG"))
 }
 
 fn log_animation_output_activity(

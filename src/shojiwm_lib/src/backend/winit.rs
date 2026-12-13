@@ -45,21 +45,15 @@ use crate::{
 use smithay::wayland::presentation::Refresh;
 
 fn manual_invalidate_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_MANUAL_INVALIDATE_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_MANUAL_INVALIDATE_DEBUG")
 }
 
 fn animation_timing_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_ANIMATION_TIMING_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_ANIMATION_TIMING_DEBUG")
 }
 
 fn animation_spike_threshold_ms() -> f64 {
-    std::env::var("SHOJI_ANIMATION_SPIKE_THRESHOLD_MS")
-        .ok()
-        .and_then(|value| value.parse::<f64>().ok())
-        .filter(|value| *value > 0.0)
-        .unwrap_or(12.0)
+    crate::env_positive!("SHOJI_ANIMATION_SPIKE_THRESHOLD_MS", 12.0)
 }
 
 /// The winit backend draws into a GL window surface, whose origin is the
@@ -131,8 +125,7 @@ fn sync_winit_damage_tracker(tracker: &mut OutputDamageTracker, output: &Output)
 }
 
 fn clipped_transform_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_CLIPPED_TRANSFORM_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_CLIPPED_TRANSFORM_DEBUG")
 }
 
 #[derive(Default)]
@@ -6362,8 +6355,7 @@ fn debug_dump_presented_frame(size: smithay::utils::Size<i32, smithay::utils::Ph
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(2usize)
                 .max(1),
-            dedup: std::env::var_os("SHOJI_FRAME_DUMP_DEDUP")
-                .is_some_and(|value| value != "0" && !value.is_empty()),
+            dedup: crate::env_switch!("SHOJI_FRAME_DUMP_DEDUP"),
             // SAFETY: non-null addresses of these GL entry points, with their
             // C signatures.
             read: unsafe { std::mem::transmute::<*const std::ffi::c_void, ReadPixels>(read) },
