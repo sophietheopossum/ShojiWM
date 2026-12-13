@@ -2794,7 +2794,7 @@ impl ShojiWM {
             timescope::scope!("ssd collect live window ids");
             windows
                 .iter()
-                .map(|window| self.snapshot_window(window).id)
+                .map(|window| self.window_runtime_id(window))
                 .collect::<std::collections::HashSet<_>>()
         };
         let window_count = windows.len();

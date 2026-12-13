@@ -884,6 +884,21 @@ pub enum WaylandWindowAction {
 }
 
 impl ShojiWM {
+    /// The `id` of [`Self::snapshot_window`], without building the snapshot:
+    /// a caller that wants only the id (the decoration pass does, for every
+    /// window of every frame) need not pay for the title, the focus lookup
+    /// and the decoration state.
+    pub fn window_runtime_id(&self, window: &Window) -> String {
+        if window.toplevel().is_none() && window.x11_surface().is_none() {
+            return "unknown".into();
+        }
+        if let Some(existing) = self.window_decorations.get(window) {
+            existing.snapshot.id.clone()
+        } else {
+            runtime_id_for_window(window)
+        }
+    }
+
     /// Build a TypeScript-facing window snapshot for a mapped window.
     pub fn snapshot_window(&self, window: &Window) -> WaylandWindowSnapshot {
         let Some(toplevel) = window.toplevel() else {
@@ -950,11 +965,7 @@ impl ShojiWM {
             })
             .unwrap_or_default();
 
-        let runtime_id = if let Some(existing) = self.window_decorations.get(window) {
-            existing.snapshot.id.clone()
-        } else {
-            runtime_id_for_window(window)
-        };
+        let runtime_id = self.window_runtime_id(window);
         let rect = self
             .window_decorations
             .get(window)
@@ -1062,11 +1073,7 @@ impl ShojiWM {
             })
             .unwrap_or_default();
 
-        let runtime_id = if let Some(existing) = self.window_decorations.get(window) {
-            existing.snapshot.id.clone()
-        } else {
-            runtime_id_for_window(window)
-        };
+        let runtime_id = self.window_runtime_id(window);
         let rect = self
             .window_decorations
             .get(window)
