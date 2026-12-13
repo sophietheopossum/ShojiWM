@@ -216,8 +216,7 @@ fn frame_callback_debug_enabled() -> bool {
 }
 
 fn frame_liveness_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_FRAME_LIVENESS_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_FRAME_LIVENESS_DEBUG")
 }
 
 /// How often the presentation barriers of windows drawn on no output are
@@ -271,7 +270,7 @@ fn fifo_debug_enabled() -> bool {
 }
 
 fn mpv_frame_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_MPV_FRAME_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_MPV_FRAME_DEBUG")
 }
 
 /// Returns the previous preferred scale for a surface (by protocol id), for change detection.

@@ -37,7 +37,7 @@ use crate::{
 use tracing::{debug, info, warn};
 
 fn xdg_popup_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_XDG_POPUP_DEBUG").is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_XDG_POPUP_DEBUG")
 }
 
 /// Take the window of the xdg toplevel on `wl_surface` out of the registry of toplevel windows.

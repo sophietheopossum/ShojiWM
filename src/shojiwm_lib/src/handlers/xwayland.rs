@@ -27,8 +27,7 @@ use tracing::{error, trace, warn};
 use crate::state::ShojiWM;
 
 fn xwayland_popup_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_XWAYLAND_POPUP_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_XWAYLAND_POPUP_DEBUG")
 }
 
 impl XWaylandShellHandler for ShojiWM {

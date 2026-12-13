@@ -29,8 +29,7 @@ use std::cell::RefCell;
 use tracing::info;
 
 fn managed_rect_debug_enabled() -> bool {
-    std::env::var_os("SHOJI_MANAGED_RECT_DEBUG")
-        .is_some_and(|value| value != "0" && !value.is_empty())
+    crate::env_switch!("SHOJI_MANAGED_RECT_DEBUG")
 }
 
 bitflags::bitflags! {
