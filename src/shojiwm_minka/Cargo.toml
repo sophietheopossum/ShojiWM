@@ -17,3 +17,8 @@ doctest = false
 shojiwm_rs = { path = "../shojiwm_rs" }
 serde_json = "1.0.140"
 tracing = "0.1.41"
+
+# The config's own tests name it. `test = false` keeps `cargo test` from building
+# them here, but `cargo check --all-targets` (rust-analyzer's check) still does.
+[dev-dependencies]
+shojiwm_lib = { path = "../shojiwm_lib" }
