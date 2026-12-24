@@ -1,10 +1,13 @@
 //! Changing ShojiWM's own process environment.
 //!
-//! The embedded xwayland-satellite runs on its own thread and calls C libraries
-//! (libwayland, xcb-util-cursor) that read the environment with `getenv`, which
-//! races with a concurrent `setenv`. Every environment change in ShojiWM goes
-//! through here and holds the satellite's `ENV_LOCK` for writing; satellite holds
-//! it for reading around those C calls, none of which wait on this process.
+//! Every environment change in ShojiWM goes through here, so the cached lookups
+//! below know when to look again.
+//!
+//! Rust's std serializes its own environment accesses, but not `getenv` in C. The
+//! embedded xwayland-satellite calls C libraries that use it (libwayland,
+//! xcb-util-cursor) on its own thread, and no longer has a lock to hold against
+//! that, so change as little as possible once it runs. A satellite in a process
+//! of its own is not affected.
 
 use std::ffi::OsStr;
 use std::sync::Mutex;
@@ -13,25 +16,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Bumped after every environment change, so [`EnvFlag`]s know to look again.
 static ENV_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn env_write_guard() -> std::sync::RwLockWriteGuard<'static, ()> {
-    satellite::ENV_LOCK
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// `std::env::set_var`, serialized with the embedded satellite's `getenv` calls.
+/// `std::env::set_var`, noted for the cached lookups.
 pub fn set_var(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
-    let _guard = env_write_guard();
-    // SAFETY: Rust's std serializes its own environment accesses, and the only
-    // C `getenv` callers on other threads (the embedded satellite) hold
-    // `ENV_LOCK` for reading, which `_guard` excludes.
+    // SAFETY: Rust's std serializes its own environment accesses. A C `getenv` on
+    // the embedded satellite's thread is not excluded (see the module's notes).
     unsafe { std::env::set_var(key, value) };
     ENV_GENERATION.fetch_add(1, Ordering::Release);
 }
 
-/// `std::env::remove_var`, serialized like [`set_var`].
+/// `std::env::remove_var`, noted like [`set_var`].
 pub fn remove_var(key: impl AsRef<OsStr>) {
-    let _guard = env_write_guard();
     // SAFETY: see `set_var`.
     unsafe { std::env::remove_var(key) };
     ENV_GENERATION.fetch_add(1, Ordering::Release);
