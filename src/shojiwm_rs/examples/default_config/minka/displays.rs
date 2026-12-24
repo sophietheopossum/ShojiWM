@@ -694,8 +694,7 @@ mod tests {
 
     /// The compositor's `mode_fits`, as that test build can call it: the
     /// example's tests may name shojiwm_lib (a dependency of shojiwm_rs),
-    /// and shojiwm_minka, which builds this file without its tests, never
-    /// compiles this.
+    /// and shojiwm_minka has it as a dev-dependency for `--all-targets`.
     #[test]
     fn mode_fits_is_the_compositors() {
         use shojiwm_lib::color::drm_metadata::HdmiLinkCapability;
