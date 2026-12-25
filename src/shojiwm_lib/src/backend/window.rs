@@ -883,7 +883,7 @@ pub fn debug_surface_elements<R>(
     R: Renderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    if std::env::var_os("SHOJI_GAP_DEBUG").is_none() {
+    if !crate::env_flag!("SHOJI_GAP_DEBUG") {
         return;
     }
 
