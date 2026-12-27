@@ -2973,7 +2973,9 @@ impl HybridWindowManager {
         if tiled {
             self.ws(workspace).pan_to_window_with(window, !instant);
         }
-        window.focus();
+        // Asked for by a click in the dock or a key, so never refused as a window that asks for the
+        // focus itself can be.
+        window.focus_on_request();
         true
     }
 
