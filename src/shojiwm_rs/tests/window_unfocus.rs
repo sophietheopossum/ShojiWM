@@ -3,12 +3,23 @@
 
 mod common;
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use shojiwm_rs::prelude::*;
 use smithay::{
     backend::input::{InputTime, KeyState, Keycode},
     input::keyboard::FilterResult,
     utils::SERIAL_COUNTER,
 };
+
+/// The compositor keeps one "is it locked" flag for the whole process, and a
+/// new session resets it. The tests here take turns, so none reads the flag
+/// while another has the session locked.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn take_turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn setup() {
     COMPOSITOR.window.composition(|_| ClientWindow::new());
@@ -39,6 +50,7 @@ fn typing(session: &common::Session) -> bool {
 
 #[test]
 fn unfocus_leaves_the_keyboard_with_no_window() {
+    let _turn = take_turn();
     let mut session = common::Session::new(setup);
     session.map_toplevel_with_buffer("a", 200, 200);
     session.map_toplevel_with_buffer("b", 200, 200);
@@ -66,6 +78,7 @@ fn unfocus_leaves_the_keyboard_with_no_window() {
 
 #[test]
 fn unfocus_closes_the_menu_that_holds_the_keyboard() {
+    let _turn = take_turn();
     let mut session = common::Session::new(setup);
     let (_, parent) = session.map_toplevel_with_xdg_surface("a", 300, 300);
     session.state.refresh_window_decorations().unwrap();
@@ -96,6 +109,7 @@ fn unfocus_closes_the_menu_that_holds_the_keyboard() {
 
 #[test]
 fn unfocus_behind_the_lock_screen_holds_after_unlock() {
+    let _turn = take_turn();
     let mut session = common::Session::new(setup);
     session.map_toplevel_with_buffer("a", 200, 200);
     session.state.refresh_window_decorations().unwrap();
