@@ -148,3 +148,116 @@ impl WindowStack {
         self.0.borrow().order.last().copied()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stack never looks a window up, so a bare handle will do.
+    fn window(slot: u32) -> Window {
+        Window {
+            slot,
+            generation: 0,
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Move {
+        Raise,
+        Lower,
+        Remove,
+    }
+
+    #[test]
+    fn z_indices_rise_from_back_to_front_after_any_moves() {
+        const MOVES: [Move; 3] = [Move::Raise, Move::Lower, Move::Remove];
+        const LENGTH: u32 = 5;
+        // Every sequence of five moves of three windows, against a plain list.
+        for sequence in 0..9_usize.pow(LENGTH) {
+            let stack = WindowStack::new(10, 5);
+            let mut expected: Vec<u32> = Vec::new();
+            let mut moves = Vec::new();
+            for turn in 0..LENGTH {
+                let choice = sequence / 9_usize.pow(turn) % 9;
+                let (slot, action) = ((choice / 3) as u32, MOVES[choice % 3]);
+                moves.push((action, slot));
+                expected.retain(|other| *other != slot);
+                match action {
+                    Move::Raise => {
+                        stack.raise(window(slot));
+                        expected.push(slot);
+                    }
+                    Move::Lower => {
+                        stack.lower(window(slot));
+                        expected.insert(0, slot);
+                    }
+                    Move::Remove => stack.remove(window(slot)),
+                }
+
+                let windows = stack.windows();
+                let order: Vec<u32> = windows.iter().map(|window| window.slot).collect();
+                assert_eq!(order, expected, "{moves:?}");
+                assert_eq!(stack.front(), windows.last().copied(), "{moves:?}");
+                // Two windows on one z-index would be drawn in either order.
+                let z_indices: Vec<i32> = windows
+                    .iter()
+                    .map(|window| stack.z_index_value(*window))
+                    .collect();
+                assert!(
+                    z_indices.is_sorted_by(|below, above| below < above),
+                    "{moves:?} gave {z_indices:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_hears_only_of_moves_of_its_own_window() {
+        let stack = WindowStack::new(100, 10);
+        let (terminal, dialog, browser) = (window(0), window(1), window(2));
+
+        // A composition may ask before the window is in the stack.
+        let z_index = stack.z_index(browser);
+        assert!(!stack.has(browser));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let scope = Scope::root();
+        scope.effect({
+            let seen = Rc::clone(&seen);
+            move || seen.borrow_mut().push(z_index.get())
+        });
+
+        stack.add(terminal, Placement::Front);
+        stack.add(dialog, Placement::Front);
+        stack.add(browser, Placement::Front);
+        assert_eq!(*seen.borrow(), [100, 120]);
+
+        // In front already: it stays put, though the dialog left a gap below.
+        stack.remove(dialog);
+        stack.raise(browser);
+        stack.raise(terminal);
+        assert_eq!(*seen.borrow(), [100, 120]);
+
+        stack.raise(browser);
+        stack.lower(browser);
+        assert_eq!(*seen.borrow(), [100, 120, 140, 120]);
+        scope.dispose();
+    }
+
+    #[test]
+    fn a_removed_window_takes_its_z_index_with_it() {
+        let stack = WindowStack::default();
+        let (terminal, browser) = (window(0), window(1));
+        stack.add(terminal, Placement::Front);
+        stack.add(browser, Placement::Front);
+        let z_index = stack.z_index(browser);
+        assert_eq!(z_index.try_with(|z_index| *z_index), Some(1));
+
+        stack.remove(browser);
+        assert!(!stack.has(browser));
+        assert_eq!(stack.front(), Some(terminal));
+        assert_eq!(stack.z_index_value(browser), 0);
+        // A plain `get` would panic now: a composition that can outlive the
+        // window's place in the stack has to read it with `try_with`.
+        assert_eq!(z_index.try_with(|z_index| *z_index), None);
+    }
+}
