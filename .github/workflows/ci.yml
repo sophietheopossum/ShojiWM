@@ -35,6 +35,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Cargo.toml builds against ../smithay, outside the workspace, where
+      # actions/checkout cannot write.
+      - name: Check out smithay beside ShojiWM
+        run: git clone --depth 1 https://github.com/sophietheopossum/smithay.git ../smithay
+
       - uses: cachix/install-nix-action@2126ae7fc54c9df00dd18f7f18754393182c73cd # v31.9.1
 
       - name: Cache Rust build artifacts
