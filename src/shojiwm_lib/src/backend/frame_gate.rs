@@ -60,7 +60,13 @@ impl<K: PartialEq, T> FrameGate<K, T> {
 
 #[cfg(test)]
 mod tests {
-    use smithay::utils::{Rectangle, Transform};
+    use smithay::{
+        backend::renderer::{
+            element::{Id, Kind, solid::SolidColorRenderElement},
+            utils::CommitCounter,
+        },
+        utils::{Rectangle, Transform},
+    };
 
     use super::*;
     use crate::{backend::damage::DamageOnlyElement, ssd::LogicalRect};
@@ -112,11 +118,26 @@ mod tests {
         gate.drawn(1, "fourth");
         assert_eq!(
             gate.unchanged(&[window.clone()], &1),
+            Some(&"fourth"),
+            "one that only adds damage left nothing on screen"
+        );
+        let shown = SolidColorRenderElement::new(
+            Id::new(),
+            Rectangle::new((500, 100).into(), (50, 50).into()),
+            CommitCounter::default(),
+            [1.0, 0.0, 0.0, 1.0],
+            Kind::Unspecified,
+        );
+        assert_eq!(gate.unchanged(&[shown.clone()], &1), None);
+        gate.drawn(1, "fifth");
+        assert_eq!(gate.unchanged(&[shown], &1), Some(&"fifth"));
+        assert_eq!(
+            gate.unchanged(&[window.clone()], &1),
             None,
             "an element gone is a change"
         );
-        gate.drawn(1, "fifth");
-        assert_eq!(gate.unchanged(&[window], &1), Some(&"fifth"));
+        gate.drawn(1, "sixth");
+        assert_eq!(gate.unchanged(&[window], &1), Some(&"sixth"));
         crate::backend::damage::forget_output("gate-test");
     }
 }
