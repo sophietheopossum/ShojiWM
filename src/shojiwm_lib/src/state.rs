@@ -3195,7 +3195,7 @@ impl ShojiWM {
     /// Redraw `outputs` after a change, except the one whose frame is being
     /// prepared: that frame draws the change (`FramePreparation`).
     #[track_caller]
-    fn schedule_change_redraw(&mut self, outputs: Vec<String>) {
+    pub(crate) fn schedule_change_redraw(&mut self, outputs: Vec<String>) {
         if !crate::perf_options::PerfOption::TargetedRedraw.enabled() {
             return self.schedule_redraw();
         }

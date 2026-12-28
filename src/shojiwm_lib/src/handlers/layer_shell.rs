@@ -233,7 +233,11 @@ pub fn handle_commit(state: &mut ShojiWM, surface: &WlSurface, damage: LayerComm
     });
 
     let mut map = layer_map_for_output(&output);
+    let usable_area = map.non_exclusive_zone();
     map.arrange();
+    // A change of the area left for windows, or of the layer's place (it came or went, too), is
+    // one the config lays windows out by, on any output.
+    let mut layout_changed = !initial_configure_sent || map.non_exclusive_zone() != usable_area;
 
     if let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) {
         if !initial_configure_sent {
@@ -294,6 +298,7 @@ pub fn handle_commit(state: &mut ShojiWM, surface: &WlSurface, damage: LayerComm
             Some(rect) => state.layer_source_rects.insert(runtime_id, rect),
             None => state.layer_source_rects.remove(&runtime_id),
         };
+        layout_changed |= previous_rect != layer_rect;
         let damage_rects = layer_source_damage_rects(&damage, previous_rect, layer_rect);
         let source_damage = match layer.layer() {
             Layer::Background | Layer::Bottom => {
@@ -379,7 +384,11 @@ pub fn handle_commit(state: &mut ShojiWM, surface: &WlSurface, damage: LayerComm
     drop(map);
     state.update_keyboard_focus(SERIAL_COUNTER.next_serial());
     state.refresh_pointer_focus(std::time::Duration::from(state.clock.now()).as_millis() as u32);
-    state.schedule_redraw();
+    if layout_changed {
+        state.schedule_redraw();
+    } else {
+        state.schedule_change_redraw(vec![output.name()]);
+    }
 }
 
 fn layer_surface_id(surface: &WlSurface) -> u32 {
