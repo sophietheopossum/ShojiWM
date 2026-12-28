@@ -87,7 +87,6 @@ use smithay::{
     },
     xwayland::{X11Wm, XWayland, XWaylandEvent},
 };
-use xcursor::parser::Image;
 
 use crate::activation_environment::{
     publish_activation_environment, withdraw_activation_environment_keys,
@@ -140,7 +139,7 @@ use crate::{
         DisplayConfig, RuntimeDisplayConfigUpdate, RuntimeDisplayModePreference,
         RuntimeOutputConfig, RuntimeOutputMode, RuntimeOutputPositionPreference,
     },
-    cursor::Cursor,
+    cursor::{Cursor, PointerImage},
     drawing::PointerElement,
 };
 use tracing::{debug, error, info, warn};
@@ -809,8 +808,8 @@ pub struct ShojiWM {
     pub cursor_transform_caches:
         HashMap<String, crate::backend::cursor_transform::CursorTransformCache>,
     pub cursor_theme: Cursor,
-    pub pointer_images: Vec<(Image, MemoryRenderBuffer)>,
-    pub current_pointer_image: Option<Image>,
+    pub pointer_images: Vec<(PointerImage, MemoryRenderBuffer)>,
+    pub current_pointer_image: Option<PointerImage>,
     pub pointer_element: PointerElement,
     pub text_rasterizer: TextRasterizer,
     pub icon_rasterizer: IconRasterizer,

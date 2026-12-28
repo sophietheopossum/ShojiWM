@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::input::pointer::CursorIcon;
@@ -8,8 +9,22 @@ use xcursor::{CursorTheme, parser::Image};
 pub struct Cursor {
     name: String,
     theme: CursorTheme,
-    cache: HashMap<CursorIcon, Vec<Image>>,
+    cache: HashMap<CursorIcon, Vec<Arc<Image>>>,
     size: u32,
+}
+
+/// A theme image at the scale it is drawn with. Two are equal when they share the `Arc` that
+/// `Cursor::get_image` keeps, so no pixels are compared.
+#[derive(Debug, Clone)]
+pub struct PointerImage {
+    pub image: Arc<Image>,
+    pub scale: u32,
+}
+
+impl PartialEq for PointerImage {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.image, &other.image) && self.scale == other.scale
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -200,21 +215,23 @@ impl Cursor {
         self.size
     }
 
-    pub fn get_image(&mut self, icon: CursorIcon, scale: u32, time: Duration) -> Image {
+    /// The image to show now. The same frame of a theme's icon is the same `Arc` each time, until
+    /// the theme is loaded again.
+    pub fn get_image(&mut self, icon: CursorIcon, scale: u32, time: Duration) -> Arc<Image> {
         let size = self.size * scale;
         let icons = self.cache.entry(icon).or_insert_with(|| {
             load_icon(&self.theme, icon)
                 .or_else(|| load_icon(&self.theme, CursorIcon::Default))
                 .unwrap_or_else(|| {
                     warn!(requested = %icon.name(), "failed to load themed cursor image, using fallback");
-                    vec![fallback_cursor_image()]
+                    vec![Arc::new(fallback_cursor_image())]
                 })
         });
         frame(time.as_millis() as u32, size, icons)
     }
 }
 
-fn default_icon_cache(theme: &CursorTheme, name: &str) -> HashMap<CursorIcon, Vec<Image>> {
+fn default_icon_cache(theme: &CursorTheme, name: &str) -> HashMap<CursorIcon, Vec<Arc<Image>>> {
     let mut cache = HashMap::new();
     cache.insert(
         CursorIcon::Default,
@@ -223,7 +240,7 @@ fn default_icon_cache(theme: &CursorTheme, name: &str) -> HashMap<CursorIcon, Ve
                 theme = name,
                 "failed to load default xcursor theme image, using fallback cursor"
             );
-            vec![fallback_cursor_image()]
+            vec![Arc::new(fallback_cursor_image())]
         }),
     );
     cache
@@ -263,7 +280,7 @@ fn fallback_cursor_image() -> Image {
     }
 }
 
-fn nearest_images(size: u32, images: &[Image]) -> impl Iterator<Item = &Image> {
+fn nearest_images(size: u32, images: &[Arc<Image>]) -> impl Iterator<Item = &Arc<Image>> {
     let nearest_image = images
         .iter()
         .min_by_key(|image| (size as i32 - image.size as i32).abs())
@@ -274,7 +291,7 @@ fn nearest_images(size: u32, images: &[Image]) -> impl Iterator<Item = &Image> {
     })
 }
 
-fn frame(mut millis: u32, size: u32, images: &[Image]) -> Image {
+fn frame(mut millis: u32, size: u32, images: &[Arc<Image>]) -> Arc<Image> {
     let total = nearest_images(size, images).fold(0, |acc, image| acc + image.delay);
     if total == 0 {
         return nearest_images(size, images)
@@ -295,7 +312,7 @@ fn frame(mut millis: u32, size: u32, images: &[Image]) -> Image {
     unreachable!("cursor animation frame resolution should always return an image");
 }
 
-fn load_icon(theme: &CursorTheme, icon: CursorIcon) -> Option<Vec<Image>> {
+fn load_icon(theme: &CursorTheme, icon: CursorIcon) -> Option<Vec<Arc<Image>>> {
     theme
         .load_icon(icon.name())
         .or_else(|| {
@@ -305,6 +322,7 @@ fn load_icon(theme: &CursorTheme, icon: CursorIcon) -> Option<Vec<Image>> {
         })
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| xcursor::parser::parse_xcursor(&bytes))
+        .map(|images| images.into_iter().map(Arc::new).collect())
 }
 
 #[cfg(test)]
@@ -348,5 +366,49 @@ mod tests {
             reload: true,
         }));
         assert_eq!(cursor.size(), 24);
+    }
+
+    fn image(size: u32, delay: u32) -> Arc<Image> {
+        Arc::new(Image {
+            size,
+            width: size,
+            height: size,
+            delay,
+            ..fallback_cursor_image()
+        })
+    }
+
+    #[test]
+    fn the_same_frame_of_an_icon_is_the_same_image() {
+        let mut cursor = Cursor::from_config("__shojiwm_test_missing_theme__".into(), 24);
+        // Two frames of 10 ms, whose pixels are the same, and the icon at another size.
+        let images = vec![image(24, 10), image(24, 10), image(48, 0)];
+        cursor.cache.insert(CursorIcon::Wait, images.clone());
+        let mut shown = |scale, millis| PointerImage {
+            image: cursor.get_image(CursorIcon::Wait, scale, Duration::from_millis(millis)),
+            scale,
+        };
+        let is = |index: usize, scale| PointerImage {
+            image: images[index].clone(),
+            scale,
+        };
+        assert!(shown(1, 3) == is(0, 1) && shown(1, 7) == is(0, 1));
+        assert!(shown(1, 12) == is(1, 1) && shown(1, 23) == is(0, 1));
+        assert!(shown(2, 3) == is(2, 2));
+        assert!(is(0, 1) != is(1, 1), "another frame, though it looks the same");
+        assert!(is(0, 1) != is(0, 2), "a buffer is made for one scale");
+    }
+
+    #[test]
+    fn a_theme_loaded_again_has_new_images() {
+        let mut cursor = Cursor::from_config("__shojiwm_test_missing_theme__".into(), 24);
+        let before = cursor.get_image(CursorIcon::Default, 1, Duration::ZERO);
+        assert!(Arc::ptr_eq(&before, &cursor.get_image(CursorIcon::Default, 1, Duration::ZERO)));
+        assert!(cursor.apply_runtime_config(RuntimeCursorConfigUpdate {
+            theme: "__shojiwm_test_missing_theme__".into(),
+            size: 24,
+            reload: true,
+        }));
+        assert!(!Arc::ptr_eq(&before, &cursor.get_image(CursorIcon::Default, 1, Duration::ZERO)));
     }
 }

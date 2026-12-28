@@ -6611,15 +6611,18 @@ fn render_surface_frame(
                     };
                     let cursor_scale =
                         output.current_scale().fractional_scale().ceil().max(1.0) as u32;
-                    let frame = cursor_theme.get_image(icon, cursor_scale, start_time.elapsed());
+                    let frame = crate::cursor::PointerImage {
+                        image: cursor_theme.get_image(icon, cursor_scale, start_time.elapsed()),
+                        scale: cursor_scale,
+                    };
                     let buffer = pointer_images
                         .iter()
                         .find_map(|(image, buffer)| (image == &frame).then_some(buffer.clone()))
                         .unwrap_or_else(|| {
                             let buffer = MemoryRenderBuffer::from_slice(
-                                &frame.pixels_rgba,
+                                &frame.image.pixels_rgba,
                                 Fourcc::Argb8888,
-                                (frame.width as i32, frame.height as i32),
+                                (frame.image.width as i32, frame.image.height as i32),
                                 cursor_scale as i32,
                                 Transform::Normal,
                                 None,
@@ -6632,8 +6635,8 @@ fn render_surface_frame(
                         *current_pointer_image = Some(frame.clone());
                     }
                     (
-                        (frame.xhot / cursor_scale) as i32,
-                        (frame.yhot / cursor_scale) as i32,
+                        (frame.image.xhot / cursor_scale) as i32,
+                        (frame.image.yhot / cursor_scale) as i32,
                     )
                         .into()
                 };
