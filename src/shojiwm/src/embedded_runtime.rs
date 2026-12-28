@@ -67,6 +67,11 @@ use rustyscript::{
 use serde::{Deserialize, Serialize};
 
 use crate::process_run::{ShojiProcessRun, op_shoji_process_run};
+use crate::runtime_watchdog::{
+    ExitGuard, InFlight, RequestClass, RequestKind, RuntimeControl, RuntimeWatchdog, StopLever,
+    TEARDOWN_AFTER_KILL, WaitOutcome, flush_slow_trips_if_due, hang_report, monotonic_ns,
+    record_slow_trip, request_label, thread_cpu_ns, wait_credited,
+};
 use shojiwm_lib::runtime_input::RuntimeInputDeviceSnapshot;
 use shojiwm_lib::ssd::{
     BackgroundEffectConfig, CompiledEffect, DecorationNode, EffectInput, EffectStage,
@@ -78,11 +83,6 @@ use shojiwm_lib::ssd::{
         WaylandPopupSnapshot, WaylandWindowSnapshot, WindowMoveEventSnapshot,
         WindowResizeEventSnapshot, WindowTransform,
     },
-};
-use crate::runtime_watchdog::{
-    ExitGuard, InFlight, RequestClass, RequestKind, RuntimeControl, RuntimeWatchdog, StopLever,
-    TEARDOWN_AFTER_KILL, WaitOutcome, flush_slow_trips_if_due, hang_report, monotonic_ns,
-    record_slow_trip, request_label, thread_cpu_ns, wait_credited,
 };
 
 /// Composition requests cross the CppGC bridge as V8 values instead of JSON
@@ -3411,12 +3411,19 @@ impl EmbeddedRuntime {
                      until you fix the config and press Super+Shift+R."
                 );
                 control.kill(message.clone());
-                error!(bridge_id, ?load_budget, "config runtime hung while starting; stopped it");
+                error!(
+                    bridge_id,
+                    ?load_budget,
+                    "config runtime hung while starting; stopped it"
+                );
                 if control.wait_exited(TEARDOWN_AFTER_KILL) {
                     let _ = worker.join();
                 } else {
                     control.abandon();
-                    warn!(bridge_id, "detached a config runtime thread that would not exit");
+                    warn!(
+                        bridge_id,
+                        "detached a config runtime thread that would not exit"
+                    );
                 }
                 if let Ok(mut registrations) = bridge_registrations().lock() {
                     registrations.remove(&bridge_id);
@@ -3663,12 +3670,13 @@ impl EmbeddedRuntime {
                 WaitOutcome::TimedOut => {
                     waited += budget;
                     let picked_up = self.picked_up(in_flight.as_ref());
-                    let cpu_ratio = cpu_since.zip(thread_cpu_ns(tid)).map(
-                        |((before, credited_at), after)| {
-                            let span = waited.saturating_sub(credited_at).as_nanos().max(1);
-                            after.saturating_sub(before) as f64 / span as f64
-                        },
-                    );
+                    let cpu_ratio =
+                        cpu_since
+                            .zip(thread_cpu_ns(tid))
+                            .map(|((before, credited_at), after)| {
+                                let span = waited.saturating_sub(credited_at).as_nanos().max(1);
+                                after.saturating_sub(before) as f64 / span as f64
+                            });
                     let report = hang_report(
                         in_flight.as_ref(),
                         budget,
@@ -3723,7 +3731,8 @@ impl EmbeddedRuntime {
             );
         }
         let first_of_kind = self.seen_kinds.get() & request.kind.bit() == 0;
-        self.seen_kinds.set(self.seen_kinds.get() | request.kind.bit());
+        self.seen_kinds
+            .set(self.seen_kinds.get() | request.kind.bit());
         let threshold = match class {
             RequestClass::Frame => Some(self.watchdog.slow_frame),
             RequestClass::Discrete => Some(self.watchdog.slow_discrete),
@@ -3864,7 +3873,12 @@ impl EmbeddedRuntime {
     fn failure_message(&self, fallback: &str) -> String {
         self.control
             .kill_reason()
-            .or_else(|| self.worker_error.lock().ok().and_then(|error| error.clone()))
+            .or_else(|| {
+                self.worker_error
+                    .lock()
+                    .ok()
+                    .and_then(|error| error.clone())
+            })
             .unwrap_or_else(|| fallback.to_owned())
     }
 }

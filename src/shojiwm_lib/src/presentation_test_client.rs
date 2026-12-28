@@ -130,12 +130,14 @@ impl TestClient {
             &qh,
             (),
         );
-        let subcompositor = self.registry.bind::<wl_subcompositor::WlSubcompositor, _, _>(
-            globals["wl_subcompositor"],
-            1,
-            &qh,
-            (),
-        );
+        let subcompositor = self
+            .registry
+            .bind::<wl_subcompositor::WlSubcompositor, _, _>(
+                globals["wl_subcompositor"],
+                1,
+                &qh,
+                (),
+            );
         let surface = compositor.create_surface(&qh, ());
         let parent = self.surface.as_ref().unwrap();
         let _subsurface = subcompositor.get_subsurface(&surface, parent, &qh, ());
@@ -182,8 +184,12 @@ impl TestClient {
             &qh,
             (),
         );
-        let shell =
-            self.registry.bind::<ZwlrLayerShellV1, _, _>(globals["zwlr_layer_shell_v1"], 1, &qh, ());
+        let shell = self.registry.bind::<ZwlrLayerShellV1, _, _>(
+            globals["zwlr_layer_shell_v1"],
+            1,
+            &qh,
+            (),
+        );
         let surface = compositor.create_surface(&qh, ());
         let layer = zwlr_layer_shell_v1::Layer::Top;
         shell.get_layer_surface(&surface, None, layer, "test".into(), &qh, ());
@@ -201,7 +207,8 @@ impl TestClient {
             (),
         );
         let shell =
-            self.registry.bind::<xdg_wm_base::XdgWmBase, _, _>(globals["xdg_wm_base"], 1, &qh, ());
+            self.registry
+                .bind::<xdg_wm_base::XdgWmBase, _, _>(globals["xdg_wm_base"], 1, &qh, ());
         let positioner = shell.create_positioner(&qh, ());
         positioner.set_size(10, 10);
         positioner.set_anchor_rect(0, 0, 1, 1);

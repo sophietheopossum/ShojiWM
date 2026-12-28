@@ -337,7 +337,12 @@ fn clip_opaque_rects(
     opaque
         .iter()
         .filter_map(|rect| rect.intersection(slot))
-        .flat_map(|rect| bands.iter().flatten().filter_map(move |band| rect.intersection(*band)))
+        .flat_map(|rect| {
+            bands
+                .iter()
+                .flatten()
+                .filter_map(move |band| rect.intersection(*band))
+        })
         .collect()
 }
 
@@ -1838,7 +1843,11 @@ mod tests {
                 TransferCharacteristics::St2084Pq,
                 TransferCharacteristics::ExtLinear,
             ] {
-                let description = ImageDescription { primaries, tf, ..ImageDescription::SRGB };
+                let description = ImageDescription {
+                    primaries,
+                    tf,
+                    ..ImageDescription::SRGB
+                };
                 assert_eq!(
                     super::needs_color_conversion(Some(description)),
                     description != ImageDescription::SRGB,
@@ -1848,8 +1857,18 @@ mod tests {
         }
     }
 
-    fn logical(x: f32, y: f32, width: f32, height: f32) -> crate::backend::visual::SnappedLogicalRect {
-        crate::backend::visual::SnappedLogicalRect { x, y, width, height }
+    fn logical(
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> crate::backend::visual::SnappedLogicalRect {
+        crate::backend::visual::SnappedLogicalRect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     fn physical(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
@@ -1860,7 +1879,10 @@ mod tests {
     fn an_opaque_surface_claims_its_clip_without_the_corners() {
         let whole = logical(0.0, 0.0, 100.0, 50.0);
         let rects = clip_opaque_rects(&[physical(0, 0, 100, 50)], whole, whole, [10.0; 4], 1.0);
-        assert_eq!(rects, vec![physical(2, 12, 96, 26), physical(12, 2, 76, 46)]);
+        assert_eq!(
+            rects,
+            vec![physical(2, 12, 96, 26), physical(12, 2, 76, 46)]
+        );
         let claimed = |x: i32, y: i32| rects.iter().any(|rect| rect.contains((x, y)));
         // Corners and the antialiased edge stay drawn from below.
         assert!(!claimed(3, 3) && !claimed(96, 46) && !claimed(1, 25) && !claimed(50, 49));

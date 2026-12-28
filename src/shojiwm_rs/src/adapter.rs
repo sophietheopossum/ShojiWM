@@ -600,7 +600,10 @@ fn evaluate_cached(
             entry.opened.set(true);
             let window = entry.handle;
             batch(|| {
-                emit(|listeners| listeners.focus.clone(), |listener| listener(window, snapshot.is_focused))
+                emit(
+                    |listeners| listeners.focus.clone(),
+                    |listener| listener(window, snapshot.is_focused),
+                )
             });
             mark_first_commit(&entry);
             entry

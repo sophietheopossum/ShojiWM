@@ -397,7 +397,9 @@ impl CommittedExtent {
 
 /// Whether the commit just applied to `window` moved or resized its geometry or bounding box.
 fn committed_extent_changed(window: &smithay::desktop::Window) -> bool {
-    window.user_data().insert_if_missing(CommittedExtent::default);
+    window
+        .user_data()
+        .insert_if_missing(CommittedExtent::default);
     window
         .user_data()
         .get::<CommittedExtent>()
@@ -579,7 +581,8 @@ impl CompositorHandler for ShojiWM {
                 cursor_surface_committed = true;
                 let cursor_size = self.cursor_theme.size() as i32;
                 let is_xwayland_bridge = surface.client().is_some_and(|client| {
-                    client.get_data::<ClientState>()
+                    client
+                        .get_data::<ClientState>()
                         .is_some_and(|data| data.xwayland_refresh_override)
                 });
                 if surface == &root {
@@ -642,7 +645,9 @@ impl CompositorHandler for ShojiWM {
                         if let Some(dims) = buffer_dims {
                             let max_dim = dims.w.max(dims.h);
                             if let Some(factor) = xwayland_cursor_scale_override(
-                                is_xwayland_bridge, cursor_size, max_dim,
+                                is_xwayland_bridge,
+                                cursor_size,
+                                max_dim,
                             ) {
                                 let mut attrs_cache =
                                     states.cached_state.get::<SurfaceAttributes>();
@@ -1359,14 +1364,20 @@ mod tests {
             "a content-only commit leaves the decoration alone"
         );
         let floating = extent(0, 0, 1200, 800);
-        assert!(committed.replace(floating, floating), "a resize is a change");
+        assert!(
+            committed.replace(floating, floating),
+            "a resize is a change"
+        );
         let shadowed = extent(-26, -23, 1252, 846);
         assert!(
             committed.replace(floating, shadowed),
             "a bounding box grown by a shadow or subsurface is a change"
         );
         let moved = extent(26, 23, 1200, 800);
-        assert!(committed.replace(moved, shadowed), "a geometry origin move is a change");
+        assert!(
+            committed.replace(moved, shadowed),
+            "a geometry origin move is a change"
+        );
         assert!(!committed.replace(moved, shadowed));
     }
 

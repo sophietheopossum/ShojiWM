@@ -1156,7 +1156,11 @@ impl HybridWindowManager {
                     Some(self.initial_restore_rect_for_maximized_window(window)),
                 );
             }
-            set(window, &WINDOW_STATE_RECT, self.maximized_rect_for_window(window, None));
+            set(
+                window,
+                &WINDOW_STATE_RECT,
+                self.maximized_rect_for_window(window, None),
+            );
             set(window, &WINDOW_STATE_MAXIMIZED, true);
         } else {
             // A floating rect is only worth clamping once the window actually
@@ -1190,7 +1194,8 @@ impl HybridWindowManager {
         }
         let monitor = output_name_at(rect.center_x(), rect.center_y())
             .or_else(|| (!self.current_monitor.is_empty()).then(|| self.current_monitor.clone()));
-        let Some(usable) = monitor.and_then(|monitor| COMPOSITOR.layer.usable_area(&monitor)) else {
+        let Some(usable) = monitor.and_then(|monitor| COMPOSITOR.layer.usable_area(&monitor))
+        else {
             return;
         };
         let width = rect.width.min(usable.width);
@@ -2498,17 +2503,28 @@ impl HybridWindowManager {
                         } else if get(window, &WINDOW_STATE_MAXIMIZED) {
                             self.maximized_rect_for_window(window, None)
                         } else {
-                            self.on_monitor_or_clamped(get(window, &WINDOW_STATE_RECT), monitor, target)
+                            self.on_monitor_or_clamped(
+                                get(window, &WINDOW_STATE_RECT),
+                                monitor,
+                                target,
+                            )
                         };
                         set(window, &WINDOW_STATE_FLOATING_RECT, Some(rect));
-                    } else if !self.workspace_by_id(target).expect("live").should_tile(window) {
+                    } else if !self
+                        .workspace_by_id(target)
+                        .expect("live")
+                        .should_tile(window)
+                    {
                         // A floating window on a tiled desktop keeps its
                         // floating rect in content space (viewport + scroll).
                         let rect = viewport_before
                             .get(&window)
                             .copied()
                             .unwrap_or_else(|| get(window, &WINDOW_STATE_RECT));
-                        let scroll = self.workspace_by_id(target).expect("live").scroll_position();
+                        let scroll = self
+                            .workspace_by_id(target)
+                            .expect("live")
+                            .scroll_position();
                         set(
                             window,
                             &WINDOW_STATE_FLOATING_RECT,
@@ -2525,7 +2541,10 @@ impl HybridWindowManager {
                 }
                 self.workspaces.retain(|workspace| workspace.id != source);
                 // A drag on the folded desktop carries on on its new one.
-                for drag in [&mut self.tile_drag, &mut self.floating_drag].into_iter().flatten() {
+                for drag in [&mut self.tile_drag, &mut self.floating_drag]
+                    .into_iter()
+                    .flatten()
+                {
                     if drag.workspace == source {
                         drag.workspace = target;
                     }
@@ -2561,13 +2580,21 @@ impl HybridWindowManager {
         }
         let mut repinned: Vec<u64> = Vec::new();
         for (window, target, viewport_x) in migrated_floating {
-            let Some(ws) = self.workspace_by_id(target).filter(|ws| ws.has_window(window)) else {
+            let Some(ws) = self
+                .workspace_by_id(target)
+                .filter(|ws| ws.has_window(window))
+            else {
                 continue;
             };
-            let rect = get(window, &WINDOW_STATE_FLOATING_RECT).unwrap_or_else(|| get(window, &WINDOW_STATE_RECT));
+            let rect = get(window, &WINDOW_STATE_FLOATING_RECT)
+                .unwrap_or_else(|| get(window, &WINDOW_STATE_RECT));
             let x = viewport_x + ws.scroll_position();
             if rect.x != x {
-                set(window, &WINDOW_STATE_FLOATING_RECT, Some(Rect { x, ..rect }));
+                set(
+                    window,
+                    &WINDOW_STATE_FLOATING_RECT,
+                    Some(Rect { x, ..rect }),
+                );
                 if !repinned.contains(&target) {
                     repinned.push(target);
                 }
@@ -2601,7 +2628,9 @@ impl HybridWindowManager {
         if output_name_at(rect.center_x(), rect.center_y()).as_deref() == Some(monitor) {
             rect
         } else {
-            self.workspace_by_id(target).expect("live").clamp_to_viewport(rect)
+            self.workspace_by_id(target)
+                .expect("live")
+                .clamp_to_viewport(rect)
         }
     }
 
@@ -2855,7 +2884,10 @@ impl HybridWindowManager {
         let pruned = self.window_roles.len() != before;
         let changed = match role.filter(|role| !role.is_empty()) {
             Some(role) if listed.contains(id) => {
-                self.window_roles.insert(id.to_owned(), role.to_owned()).as_deref() != Some(role)
+                self.window_roles
+                    .insert(id.to_owned(), role.to_owned())
+                    .as_deref()
+                    != Some(role)
             }
             Some(_) => false,
             None => self.window_roles.remove(id).is_some(),
@@ -2935,7 +2967,10 @@ impl HybridWindowManager {
 
     /// Every managed window across all workspaces.
     pub fn list_windows(&self) -> Vec<Window> {
-        self.workspaces.iter().flat_map(Workspace::list_windows).collect()
+        self.workspaces
+            .iter()
+            .flat_map(Workspace::list_windows)
+            .collect()
     }
 
     /// "Go to this window" for the dock: unminimize, switch workspace, pan,
@@ -3027,12 +3062,21 @@ impl HybridWindowManager {
         let Some(workspace) = self.find_workspace_for_window(window) else {
             return ReorderOutcome::Refused;
         };
-        if self.is_grabbing && self.tile_drag.as_ref().is_some_and(|drag| drag.workspace == workspace) {
+        if self.is_grabbing
+            && self
+                .tile_drag
+                .as_ref()
+                .is_some_and(|drag| drag.workspace == workspace)
+        {
             return ReorderOutcome::Refused;
         }
         let before = match before_id {
             None => None,
-            Some(before_id) => match self.workspace_by_id(workspace).expect("live").find_window_by_id(before_id) {
+            Some(before_id) => match self
+                .workspace_by_id(workspace)
+                .expect("live")
+                .find_window_by_id(before_id)
+            {
                 Some(before) => Some(before),
                 None => return ReorderOutcome::Refused,
             },
@@ -3363,20 +3407,26 @@ impl HybridWindowManager {
                 (gesture.current_index as i64 + gesture.direction as i64) as u32,
             );
             self.current_monitor = gesture.monitor.clone();
-            self.animate_live_workspace(gesture.from, WorkspaceTransition {
-                from_offset_y: gesture.from_offset_y,
-                to_offset_y: -direction * gesture.distance,
-                from_opacity: gesture.from_opacity,
-                to_opacity: 0.0,
-                visible_after: false,
-            });
-            self.animate_live_workspace(to, WorkspaceTransition {
-                from_offset_y: gesture.to_offset_y,
-                to_offset_y: 0.0,
-                from_opacity: gesture.to_opacity,
-                to_opacity: 1.0,
-                visible_after: true,
-            });
+            self.animate_live_workspace(
+                gesture.from,
+                WorkspaceTransition {
+                    from_offset_y: gesture.from_offset_y,
+                    to_offset_y: -direction * gesture.distance,
+                    from_opacity: gesture.from_opacity,
+                    to_opacity: 0.0,
+                    visible_after: false,
+                },
+            );
+            self.animate_live_workspace(
+                to,
+                WorkspaceTransition {
+                    from_offset_y: gesture.to_offset_y,
+                    to_offset_y: 0.0,
+                    from_opacity: gesture.to_opacity,
+                    to_opacity: 1.0,
+                    visible_after: true,
+                },
+            );
             if self.workspace_by_id(to).is_some() {
                 self.focus_switched_workspace(gesture.from, to);
             }
@@ -3386,21 +3436,27 @@ impl HybridWindowManager {
             return;
         }
 
-        self.animate_live_workspace(gesture.from, WorkspaceTransition {
-            from_offset_y: gesture.from_offset_y,
-            to_offset_y: 0.0,
-            from_opacity: gesture.from_opacity,
-            to_opacity: 1.0,
-            visible_after: true,
-        });
+        self.animate_live_workspace(
+            gesture.from,
+            WorkspaceTransition {
+                from_offset_y: gesture.from_offset_y,
+                to_offset_y: 0.0,
+                from_opacity: gesture.from_opacity,
+                to_opacity: 1.0,
+                visible_after: true,
+            },
+        );
         if let Some(to) = gesture.to {
-            self.animate_live_workspace(to, WorkspaceTransition {
-                from_offset_y: gesture.to_offset_y,
-                to_offset_y: direction * gesture.distance,
-                from_opacity: gesture.to_opacity,
-                to_opacity: 0.0,
-                visible_after: false,
-            });
+            self.animate_live_workspace(
+                to,
+                WorkspaceTransition {
+                    from_offset_y: gesture.to_offset_y,
+                    to_offset_y: direction * gesture.distance,
+                    from_opacity: gesture.to_opacity,
+                    to_opacity: 0.0,
+                    visible_after: false,
+                },
+            );
         }
         self.apply_workspace_stack_policy(Some(gesture.from));
     }

@@ -198,7 +198,10 @@ fn only_drawn_snapshots_are_recorded_and_none_of_them_is_missed() {
     // Whatever order the maps give them in.
     for turn in 0..snapshots.len() {
         for reverse in [false, true] {
-            let mut order: Vec<_> = snapshots.iter().map(|(id, inner)| (*id, 100, inner)).collect();
+            let mut order: Vec<_> = snapshots
+                .iter()
+                .map(|(id, inner)| (*id, 100, inner))
+                .collect();
             order.rotate_left(turn);
             if reverse {
                 order.reverse();

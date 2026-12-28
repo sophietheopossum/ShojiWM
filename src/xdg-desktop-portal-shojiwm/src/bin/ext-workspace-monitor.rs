@@ -249,9 +249,7 @@ fn main() {
         if let Some(guard) = conn.prepare_read() {
             let _ = guard.read_without_dispatch();
         }
-        queue
-            .dispatch_pending(&mut app)
-            .expect("dispatch");
+        queue.dispatch_pending(&mut app).expect("dispatch");
         std::thread::sleep(Duration::from_millis(20));
     }
     println!(

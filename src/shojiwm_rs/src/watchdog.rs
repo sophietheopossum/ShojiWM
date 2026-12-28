@@ -417,7 +417,11 @@ pub(crate) struct Noted {
 
 impl Drop for Noted {
     fn drop(&mut self) {
-        let mut slot = self.shared.label.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self
+            .shared
+            .label
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         *slot = std::mem::take(&mut self.before);
     }
 }
@@ -593,7 +597,8 @@ fn classify(prev: &Sample, now: &Sample, gap: Duration) -> Look {
                 .utime
                 .saturating_sub(prev.utime)
                 .saturating_mul(NS_PER_TICK);
-            let reclaiming = now.minflt > prev.minflt && now.memory_some_avg10 >= MEMORY_SOME_PRESSURE;
+            let reclaiming =
+                now.minflt > prev.minflt && now.memory_some_avg10 >= MEMORY_SOME_PRESSURE;
             if user_ns < half_gap_ns && (short_of_memory || reclaiming) {
                 // Kernel time under memory pressure is reclaim, not config code.
                 return Look::Held("reclaiming memory");
@@ -609,7 +614,9 @@ fn classify(prev: &Sample, now: &Sample, gap: Duration) -> Look {
                 }
                 // No schedstat: all or nothing on the time spent waiting.
                 None => {
-                    if delta(now.run_delay_ns, prev.run_delay_ns).is_some_and(|waited| waited > half_gap_ns) {
+                    if delta(now.run_delay_ns, prev.run_delay_ns)
+                        .is_some_and(|waited| waited > half_gap_ns)
+                    {
                         Look::Held("waiting for a CPU")
                     } else {
                         Look::Running(gap)
@@ -695,7 +702,9 @@ impl Tracker {
         };
         self.prev = now;
         match look {
-            Look::Running(ran) => (self.running, self.counted) = (self.running + 1, self.counted + ran),
+            Look::Running(ran) => {
+                (self.running, self.counted) = (self.running + 1, self.counted + ran)
+            }
             Look::Blocked => (self.blocked, self.counted) = (self.blocked + 1, self.counted + gap),
             Look::Held(why) => (self.held, self.held_why) = (self.held + 1, Some(why)),
         }
@@ -1154,7 +1163,10 @@ mod tests {
             ..sample(b'R')
         };
         let base_cpu = on_cpu(0);
-        assert_eq!(classify(&base_cpu, &on_cpu(1_000_000_000), gap), Look::Running(gap));
+        assert_eq!(
+            classify(&base_cpu, &on_cpu(1_000_000_000), gap),
+            Look::Running(gap)
+        );
         assert_eq!(
             classify(&base_cpu, &on_cpu(300_000_000), gap),
             Look::Running(Duration::from_millis(300))
@@ -1298,9 +1310,13 @@ mod tests {
         let marker = dir.join(MARKER_FILE);
         let append = |line: &str| append_line(&marker, line).unwrap();
         let key = |n: u32, pid: u32| format!("@{n} 2026-10-06T00:00:{n:02}Z pid {pid}");
-        let abort = |n: u32, pid: u32| format!("{} abort: config call `schedulerTick` hung", key(n, pid));
+        let abort =
+            |n: u32, pid: u32| format!("{} abort: config call `schedulerTick` hung", key(n, pid));
         let stood_down = |n: u32, from: u32, pid: u32| {
-            format!("@{n} 2026-10-06T00:00:{n:02}Z stood down from {}: the call returned", key(from, pid))
+            format!(
+                "@{n} 2026-10-06T00:00:{n:02}Z stood down from {}: the call returned",
+                key(from, pid)
+            )
         };
 
         // No marker yet: nothing to tell, and no sidecar written.
@@ -1332,7 +1348,12 @@ mod tests {
             .write_all(abort(13, 2).as_bytes())
             .unwrap();
         assert!(take_unseen(&dir).is_empty());
-        std::fs::OpenOptions::new().append(true).open(&marker).unwrap().write_all(b"\n").unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&marker)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
         assert_eq!(take_unseen(&dir), [abort(13, 2)]);
 
         // A marker deleted by hand and grown again past the old offset is
@@ -1388,10 +1409,12 @@ mod tests {
             ("evaluateCached", None)
         );
         assert_eq!(
-            named(R::SchedulerTick(shojiwm_lib::runtime_api::SchedulerTickRequest {
-                output: None,
-                frame_outputs: &[]
-            })),
+            named(R::SchedulerTick(
+                shojiwm_lib::runtime_api::SchedulerTickRequest {
+                    output: None,
+                    frame_outputs: &[]
+                }
+            )),
             ("schedulerTick", None)
         );
         assert_eq!(named(R::Effect(E::Background)), ("getEffectConfig", None));
@@ -1473,12 +1496,16 @@ mod tests {
                 R::Input(I::KeyBinding { binding_id: "spin" }) => stuck(&self.release, true),
                 R::Input(I::KeyBinding { binding_id: "nap" }) => thread::sleep(MS),
                 // Like an IPC handler drained inside the call, which hangs.
-                R::Input(I::KeyBinding { binding_id: "noted" }) => {
+                R::Input(I::KeyBinding {
+                    binding_id: "noted",
+                }) => {
                     let _noted = note("ipc test.method");
                     stuck(&self.release, false);
                 }
                 // A handler that returned, then the call itself hangs.
-                R::Input(I::KeyBinding { binding_id: "noted-then-stuck" }) => {
+                R::Input(I::KeyBinding {
+                    binding_id: "noted-then-stuck",
+                }) => {
                     drop(note("ipc test.method"));
                     stuck(&self.release, false);
                 }
@@ -1563,7 +1590,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        let report = reports.try_recv().expect("the stuck call was never reported");
+        let report = reports
+            .try_recv()
+            .expect("the stuck call was never reported");
         assert_eq!(report.kind, "schedulerTick");
         assert_eq!(report.label, None, "blamed the earlier key binding");
         assert!(report.blocked > report.running, "{report}");
@@ -1572,16 +1601,26 @@ mod tests {
 
     #[test]
     fn a_hang_inside_a_handler_names_the_handler() {
-        for (binding, label) in [("noted", "ipc test.method"), ("noted-then-stuck", "noted-then-stuck")] {
+        for (binding, label) in [
+            ("noted", "ipc test.method"),
+            ("noted-then-stuck", "noted-then-stuck"),
+        ] {
             let release = Arc::new(AtomicBool::new(false));
             let (watchdog, reports) = quick(&release);
             let mut runtime = probe(watchdog, &release);
             runtime
-                .request(0.0, R::Input(I::KeyBinding { binding_id: binding }))
+                .request(
+                    0.0,
+                    R::Input(I::KeyBinding {
+                        binding_id: binding,
+                    }),
+                )
                 .unwrap();
             // Between calls, with the watchdog armed, there is nothing to name.
             assert!(note("ipc idle").is_none(), "{binding}");
-            let report = reports.try_recv().expect("the stuck call was never reported");
+            let report = reports
+                .try_recv()
+                .expect("the stuck call was never reported");
             assert_eq!(report.label.as_deref(), Some(label), "{binding}");
         }
         // With no runtime at all, neither.
@@ -1614,7 +1653,10 @@ mod tests {
             }
         });
         assert_eq!(
-            reports.try_recv().expect("the stuck launch was never reported").kind,
+            reports
+                .try_recv()
+                .expect("the stuck launch was never reported")
+                .kind,
             "launch"
         );
     }

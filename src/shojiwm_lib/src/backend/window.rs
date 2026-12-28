@@ -74,7 +74,11 @@ struct ClipCorners {
 
 impl ClipCorners {
     /// `None` for a clip without rounded corners.
-    fn new(clip: &ContentClip, output_origin: Point<i32, Logical>, scale: Scale<f64>) -> Option<Self> {
+    fn new(
+        clip: &ContentClip,
+        output_origin: Point<i32, Logical>,
+        scale: Scale<f64>,
+    ) -> Option<Self> {
         let radius = clip.corner_radii_precise.into_iter().fold(0.0f32, f32::max);
         if radius <= 0.0 {
             return None;
@@ -83,8 +87,10 @@ impl ClipCorners {
         let to_physical = |rect: crate::backend::visual::PreciseLogicalRect| {
             let left = ((f64::from(rect.x) - f64::from(output_origin.x)) * scale.x).floor() as i32;
             let top = ((f64::from(rect.y) - f64::from(output_origin.y)) * scale.y).floor() as i32;
-            let right = ((f64::from(rect.x + rect.width) - f64::from(output_origin.x)) * scale.x).ceil() as i32;
-            let bottom = ((f64::from(rect.y + rect.height) - f64::from(output_origin.y)) * scale.y).ceil() as i32;
+            let right = ((f64::from(rect.x + rect.width) - f64::from(output_origin.x)) * scale.x)
+                .ceil() as i32;
+            let bottom = ((f64::from(rect.y + rect.height) - f64::from(output_origin.y)) * scale.y)
+                .ceil() as i32;
             Rectangle::<i32, Physical>::new((left, top).into(), (right - left, bottom - top).into())
         };
         let slot = to_physical(clip.rect_precise);
@@ -816,8 +822,7 @@ where
     data.view().is_some()
         && data.buffer_size().is_some()
         && data.buffer().is_some_and(|buffer| {
-            data.texture(renderer.context_id()).is_some()
-                || get_single_pixel_buffer(buffer).is_ok()
+            data.texture(renderer.context_id()).is_some() || get_single_pixel_buffer(buffer).is_ok()
         })
 }
 
@@ -1306,9 +1311,9 @@ pub fn clipped_surface_elements(
                         debug_label.clone(),
                         element_description,
                     )?));
-                } else if corners.is_some_and(|corners| {
-                    corners.take(Element::geometry(&element, output_scale))
-                }) {
+                } else if corners
+                    .is_some_and(|corners| corners.take(Element::geometry(&element, output_scale)))
+                {
                     let element_description =
                         surface_descriptions.get(Element::id(&element)).copied();
                     // At its own geometry: the slot only places the root.
@@ -1506,8 +1511,16 @@ mod clip_corner_tests {
     use crate::backend::visual::{PreciseLogicalRect, RectSnapMode};
 
     fn clip(x: f32, y: f32, width: f32, height: f32, radius: f32) -> ContentClip {
-        let precise = PreciseLogicalRect { x, y, width, height };
-        let rect = Rectangle::new((x as i32, y as i32).into(), (width as i32, height as i32).into());
+        let precise = PreciseLogicalRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let rect = Rectangle::new(
+            (x as i32, y as i32).into(),
+            (width as i32, height as i32).into(),
+        );
         ContentClip {
             rect,
             rect_precise: precise,
@@ -1529,8 +1542,12 @@ mod clip_corner_tests {
     #[test]
     fn window_content_in_a_subsurface_takes_the_rounded_clip() {
         // A window at (113, 113) on an output whose origin is (100, 100).
-        let corners = ClipCorners::new(&clip(113.0, 113.0, 1230.0, 670.0, 15.0), Point::from((100, 100)), Scale::from(1.0))
-            .unwrap();
+        let corners = ClipCorners::new(
+            &clip(113.0, 113.0, 1230.0, 670.0, 15.0),
+            Point::from((100, 100)),
+            Scale::from(1.0),
+        )
+        .unwrap();
         assert_eq!(corners.slot, physical(13, 13, 1230, 670));
         // Firefox: the whole window in a subsurface, even while it lags the slot.
         assert!(corners.take(physical(13, 13, 1230, 670)));
@@ -1543,9 +1560,21 @@ mod clip_corner_tests {
 
     #[test]
     fn square_corners_leave_subsurfaces_alone() {
-        assert_eq!(ClipCorners::new(&clip(0.0, 0.0, 800.0, 600.0, 0.0), Point::from((0, 0)), Scale::from(1.0)), None);
+        assert_eq!(
+            ClipCorners::new(
+                &clip(0.0, 0.0, 800.0, 600.0, 0.0),
+                Point::from((0, 0)),
+                Scale::from(1.0)
+            ),
+            None
+        );
         // At scale 2 the corner squares double with the rest.
-        let corners = ClipCorners::new(&clip(0.0, 0.0, 400.0, 300.0, 10.0), Point::from((0, 0)), Scale::from(2.0)).unwrap();
+        let corners = ClipCorners::new(
+            &clip(0.0, 0.0, 400.0, 300.0, 10.0),
+            Point::from((0, 0)),
+            Scale::from(2.0),
+        )
+        .unwrap();
         assert_eq!(corners.slot, physical(0, 0, 800, 600));
         assert_eq!(corners.corners[3], physical(780, 580, 20, 20));
     }

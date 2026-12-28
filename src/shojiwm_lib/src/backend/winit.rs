@@ -2151,25 +2151,24 @@ fn backdrop_shader_elements_for_window(
         root_subpixel_offset: crate::backend::visual::RootSubpixelEdges,
         shader_buffers: Vec<crate::backend::shader_effect::CachedShaderEffect>,
     }
-    let Some(decoration) =
-        state
-            .window_decorations
-            .get(window)
-            .filter(|decoration| decoration.shader_buffers.iter().any(is_drawn_here))
-            .map(|decoration| BackdropDecoration {
-                id: decoration.snapshot.id.clone(),
-                title: decoration.snapshot.title.clone(),
-                app_id: decoration.snapshot.app_id.clone(),
-                root_rect: decoration.layout.root.rect,
-                visual_transform: decoration.visual_transform,
-                root_subpixel_offset: decoration.root_subpixel_offset,
-                shader_buffers: decoration
-                    .shader_buffers
-                    .iter()
-                    .filter(|cached| is_drawn_here(cached))
-                    .cloned()
-                    .collect(),
-            })
+    let Some(decoration) = state
+        .window_decorations
+        .get(window)
+        .filter(|decoration| decoration.shader_buffers.iter().any(is_drawn_here))
+        .map(|decoration| BackdropDecoration {
+            id: decoration.snapshot.id.clone(),
+            title: decoration.snapshot.title.clone(),
+            app_id: decoration.snapshot.app_id.clone(),
+            root_rect: decoration.layout.root.rect,
+            visual_transform: decoration.visual_transform,
+            root_subpixel_offset: decoration.root_subpixel_offset,
+            shader_buffers: decoration
+                .shader_buffers
+                .iter()
+                .filter(|cached| is_drawn_here(cached))
+                .cloned()
+                .collect(),
+        })
     else {
         return Vec::new();
     };

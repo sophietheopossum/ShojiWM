@@ -1572,7 +1572,8 @@ impl EmbeddedDecorationEvaluator {
             if error.timed_out {
                 self.runtime_health
                     .record_stopped(error.bridge_id, &error.message);
-                self.host.send(HostMessage::RuntimeStopped(error.message.clone()));
+                self.host
+                    .send(HostMessage::RuntimeStopped(error.message.clone()));
                 DecorationEvaluationError::RuntimeStopped(error.message)
             } else {
                 DecorationEvaluationError::RuntimeProtocol(error.message)
@@ -10376,10 +10377,8 @@ COMPOSITOR.output.configure(() => ({{
             .join("../..")
             .canonicalize()
             .expect("repository root should exist");
-        let test_dir = std::env::temp_dir().join(format!(
-            "shojiwm-watchdog-{name}-{}",
-            std::process::id()
-        ));
+        let test_dir =
+            std::env::temp_dir().join(format!("shojiwm-watchdog-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&test_dir).expect("test directory should be created");
         let config_path = test_dir.join("config.tsx");
         std::fs::write(&config_path, config).expect("test config should be written");
@@ -10479,7 +10478,10 @@ COMPOSITOR.window.composition = () => <Label text="x" />;
         .expect_err("a binding that never returns should be stopped");
         assert!(error.is_runtime_stopped(), "{error}");
         let report = error.to_string();
-        assert!(report.contains("`invokeKeyBinding` handler (spin)"), "{report}");
+        assert!(
+            report.contains("`invokeKeyBinding` handler (spin)"),
+            "{report}"
+        );
         assert!(report.contains("Super+Shift+R"), "{report}");
         assert!(evaluator.runtime_stopped());
         assert!(
@@ -10487,7 +10489,10 @@ COMPOSITOR.window.composition = () => <Label text="x" />;
             "the stopped runtime thread should exit"
         );
         let stopped_id = current_bridge_id(&evaluator);
-        assert!(stopped_id.is_some(), "the stopped runtime should stay in the cell");
+        assert!(
+            stopped_id.is_some(),
+            "the stopped runtime should stay in the cell"
+        );
 
         // Stopped: requests return quietly without respawning the config.
         let started = Instant::now();
@@ -10504,7 +10509,11 @@ COMPOSITOR.window.composition = () => <Label text="x" />;
             evaluator.evaluate_window(&make_window(true), 5),
             Err(DecorationEvaluationError::RuntimeStopped(_))
         ));
-        assert_eq!(current_bridge_id(&evaluator), stopped_id, "nothing should respawn");
+        assert_eq!(
+            current_bridge_id(&evaluator),
+            stopped_id,
+            "nothing should respawn"
+        );
 
         let reloaded = reload_bounded(&evaluator);
         assert!(!reloaded.runtime_stopped());
@@ -10599,10 +10608,8 @@ COMPOSITOR.event.onPointerMoveAsync(async () => {{
     fn embedded_runtime_watchdog_attributes_a_wedge_from_an_ipc_handler() {
         // Holds isolates for hundreds of ms; keep clear of fd counting.
         let _fd_count = lock_process_fd_count();
-        let socket_dir = std::env::temp_dir().join(format!(
-            "shojiwm-watchdog-ipc-sock-{}",
-            std::process::id()
-        ));
+        let socket_dir =
+            std::env::temp_dir().join(format!("shojiwm-watchdog-ipc-sock-{}", std::process::id()));
         std::fs::create_dir_all(&socket_dir).expect("socket directory should be created");
         let socket_path = socket_dir.join("ipc.sock");
         let socket_literal =
@@ -10813,16 +10820,16 @@ COMPOSITOR.window.composition = () => <Label text="x" />;
                 let mut line = String::new();
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => return lines,
-                    Ok(_) => lines.push(
-                        serde_json::from_str(&line).expect("IPC lines should be JSON"),
-                    ),
+                    Ok(_) => {
+                        lines.push(serde_json::from_str(&line).expect("IPC lines should be JSON"))
+                    }
                 }
             }
         };
         let has_rects = |lines: &[serde_json::Value]| {
-            lines
-                .iter()
-                .any(|line| line.get("event").and_then(|event| event.as_str()) == Some("windows.rects"))
+            lines.iter().any(|line| {
+                line.get("event").and_then(|event| event.as_str()) == Some("windows.rects")
+            })
         };
 
         let mut holder = connect();
@@ -10859,7 +10866,10 @@ COMPOSITOR.window.composition = () => <Label text="x" />;
         evaluator
             .window_move(&window.id, &move_event(2), 2)
             .expect("window move should complete");
-        assert!(has_rects(&drain(&mut holder)), "the lease holder should get rects");
+        assert!(
+            has_rects(&drain(&mut holder)),
+            "the lease holder should get rects"
+        );
         assert!(
             !has_rects(&drain(&mut bystander)),
             "a client without a lease should not get rects"
@@ -10893,10 +10903,8 @@ COMPOSITOR.window.composition = () => <Label text="x" />;
     }
 
     fn poll_steps_with_wake_ticks(name: &str, turns: &[Turn]) -> Vec<f64> {
-        let socket_dir = std::env::temp_dir().join(format!(
-            "shojiwm-wake-judder-{name}-{}",
-            std::process::id()
-        ));
+        let socket_dir =
+            std::env::temp_dir().join(format!("shojiwm-wake-judder-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&socket_dir).expect("socket directory should be created");
         let socket_path = socket_dir.join("ipc.sock");
         let socket_literal =
@@ -11108,10 +11116,16 @@ COMPOSITOR.window.composition = () => <Box />;
                 .map(|entry| entry.id.clone())
                 .collect()
         };
-        let has_desktop_keys =
-            |ids: &[String]| DESKTOP_KEYS.iter().all(|key| ids.iter().any(|id| id == key));
-        let no_desktop_keys =
-            |ids: &[String]| DESKTOP_KEYS.iter().all(|key| !ids.iter().any(|id| id == key));
+        let has_desktop_keys = |ids: &[String]| {
+            DESKTOP_KEYS
+                .iter()
+                .all(|key| ids.iter().any(|id| id == key))
+        };
+        let no_desktop_keys = |ids: &[String]| {
+            DESKTOP_KEYS
+                .iter()
+                .all(|key| !ids.iter().any(|id| id == key))
+        };
 
         struct Ipc {
             reader: BufReader<UnixStream>,
@@ -11139,7 +11153,9 @@ COMPOSITOR.window.composition = () => <Box />;
                     .expect("request should be written");
                 loop {
                     let mut line = String::new();
-                    self.reader.read_line(&mut line).expect("reply should arrive");
+                    self.reader
+                        .read_line(&mut line)
+                        .expect("reply should arrive");
                     let message: serde_json::Value =
                         serde_json::from_str(&line).expect("reply should be JSON");
                     if message["id"] == serde_json::json!(id) {
@@ -11186,7 +11202,9 @@ COMPOSITOR.window.composition = () => <Box />;
         evaluator
             .lifecycle_enable("initial", None)
             .expect("initial lifecycle should succeed");
-        assert!(has_desktop_keys(&bound(&published_key_bindings(&evaluator))));
+        assert!(has_desktop_keys(&bound(&published_key_bindings(
+            &evaluator
+        ))));
         open(&evaluator, "0xa", 100);
         assert!(
             evaluator
@@ -11198,7 +11216,9 @@ COMPOSITOR.window.composition = () => <Box />;
         let mut ipc = Ipc::connect(&config_ipc_socket(&evaluator));
         let before = desktops(&ipc.request("workspaces.get", serde_json::json!({})));
         assert!(
-            before.iter().any(|(index, ids)| *index == 2 && ids == &["0xb"]),
+            before
+                .iter()
+                .any(|(index, ids)| *index == 2 && ids == &["0xb"]),
             "0xb should open on desktop 2: {before:?}"
         );
 
@@ -11227,9 +11247,15 @@ COMPOSITOR.window.composition = () => <Box />;
                 .invoked
         );
         ipc.request("workspaces.switch", serde_json::json!({ "direction": 1 }));
-        ipc.request("workspaces.activate", serde_json::json!({ "monitor": "TEST-1", "index": 2 }));
+        ipc.request(
+            "workspaces.activate",
+            serde_json::json!({ "monitor": "TEST-1", "index": 2 }),
+        );
         let still = desktops(&ipc.request("workspaces.get", serde_json::json!({})));
-        assert!(still.iter().all(|(index, _)| *index == 1), "no way back to desktop 2: {still:?}");
+        assert!(
+            still.iter().all(|(index, _)| *index == 1),
+            "no way back to desktop 2: {still:?}"
+        );
 
         // A reload with desktops off keeps one desktop and binds no desktop keys.
         drop(ipc);

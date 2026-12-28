@@ -35,8 +35,8 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     io::{BufRead, BufReader, ErrorKind, Write},
-    os::unix::net::{UnixListener, UnixStream},
     os::unix::fs::FileTypeExt,
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -369,12 +369,10 @@ impl IpcServer {
                                 let Ok(line) = line else {
                                     break;
                                 };
-                                let Ok(message) = serde_json::from_str::<Value>(line.trim())
-                                else {
+                                let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
                                     continue;
                                 };
-                                let Some(method) =
-                                    message.get("method").and_then(Value::as_str)
+                                let Some(method) = message.get("method").and_then(Value::as_str)
                                 else {
                                     continue;
                                 };
@@ -382,10 +380,7 @@ impl IpcServer {
                                     client: client.clone(),
                                     id: message.get("id").filter(|id| !id.is_null()).cloned(),
                                     method: method.to_owned(),
-                                    params: message
-                                        .get("params")
-                                        .cloned()
-                                        .unwrap_or(Value::Null),
+                                    params: message.get("params").cloned().unwrap_or(Value::Null),
                                 });
                             }
                             // The connection is released once the compositor

@@ -1610,11 +1610,13 @@ mod tests {
         client.add_layer();
         let layers = client.layers().to_vec();
         let popup = client.window().toplevel().unwrap().wl_surface().clone();
-        let ids = || [
-            layer_runtime_id(&layers[0]),
-            layer_runtime_id(&layers[1]),
-            popup_runtime_id(&popup),
-        ];
+        let ids = || {
+            [
+                layer_runtime_id(&layers[0]),
+                layer_runtime_id(&layers[1]),
+                popup_runtime_id(&popup),
+            ]
+        };
         let first = ids();
         assert_eq!(first[0], client_surface_id(layers[0].wl_surface()));
         assert_eq!(first[1], client_surface_id(layers[1].wl_surface()));

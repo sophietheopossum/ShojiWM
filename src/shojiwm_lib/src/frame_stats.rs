@@ -199,7 +199,10 @@ pub fn take_debug_json() -> String {
     let renders = std::mem::take(&mut log.renders)
         .into_iter()
         .map(|(output, [drawn, unchanged])| {
-            (output, serde_json::json!({"drawn": named(&drawn), "unchanged": named(&unchanged)}))
+            (
+                output,
+                serde_json::json!({"drawn": named(&drawn), "unchanged": named(&unchanged)}),
+            )
         })
         .collect::<serde_json::Map<_, _>>();
     serde_json::json!({

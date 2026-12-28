@@ -113,9 +113,10 @@ pub fn ordered_background_elements_for_window_with_framebuffer_backdrops(
             if include_framebuffer_backdrops
                 && let Some(element) = backdrop_shader_effect_element(
                     renderer, decoration, &cached, output_geo, scale, alpha,
-                )? {
-                    items.push((cached.order, DecorationSceneElements::Backdrop(element)));
-                }
+                )?
+            {
+                items.push((cached.order, DecorationSceneElements::Backdrop(element)));
+            }
             // When framebuffer backdrops are excluded (full-window snapshot
             // and offscreen source passes) there is no framebuffer to sample.
             // Falling through to the generic pixel element used to draw the

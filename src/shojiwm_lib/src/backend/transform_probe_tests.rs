@@ -637,8 +637,13 @@ fn hdr_encode_extends_past_sdr_white_to_the_display_peak() {
     // PQ levels apart (~0.58, ~0.75, ~0.75).
     let red_at = |x: i32| f32::from(bytes[(5 * 30 + x) as usize * 4]) / 255.0;
     let pq = |nits: f32| crate::color::colorimetry::pq_inverse_eotf(nits as f64) as f32;
-    let params = crate::backend::hdr_pipeline::EncodeParams::new(SDR_WHITE, PEAK, crate::color::primaries::SRGB);
-    let eotf = |c: f32| crate::backend::hdr_pipeline::sdr_eotf(c, params.sdr_gamma, params.black_k());
+    let params = crate::backend::hdr_pipeline::EncodeParams::new(
+        SDR_WHITE,
+        PEAK,
+        crate::color::primaries::SRGB,
+    );
+    let eotf =
+        |c: f32| crate::backend::hdr_pipeline::sdr_eotf(c, params.sdr_gamma, params.black_k());
     let expected = [
         pq(eotf(1.0) * SDR_WHITE),
         pq((eotf(2.0) * SDR_WHITE).min(PEAK)),

@@ -429,7 +429,10 @@ mod tests {
         assert!(shown(1, 3) == is(0, 1) && shown(1, 7) == is(0, 1));
         assert!(shown(1, 12) == is(1, 1) && shown(1, 23) == is(0, 1));
         assert!(shown(2, 3) == is(2, 2));
-        assert!(is(0, 1) != is(1, 1), "another frame, though it looks the same");
+        assert!(
+            is(0, 1) != is(1, 1),
+            "another frame, though it looks the same"
+        );
         assert!(is(0, 1) != is(0, 2), "a buffer is made for one scale");
     }
 
@@ -437,12 +440,18 @@ mod tests {
     fn a_theme_loaded_again_has_new_images() {
         let mut cursor = Cursor::from_config("__shojiwm_test_missing_theme__".into(), 24);
         let before = cursor.get_image(CursorIcon::Default, 1, Duration::ZERO);
-        assert!(Arc::ptr_eq(&before, &cursor.get_image(CursorIcon::Default, 1, Duration::ZERO)));
+        assert!(Arc::ptr_eq(
+            &before,
+            &cursor.get_image(CursorIcon::Default, 1, Duration::ZERO)
+        ));
         assert!(cursor.apply_runtime_config(RuntimeCursorConfigUpdate {
             theme: "__shojiwm_test_missing_theme__".into(),
             size: 24,
             reload: true,
         }));
-        assert!(!Arc::ptr_eq(&before, &cursor.get_image(CursorIcon::Default, 1, Duration::ZERO)));
+        assert!(!Arc::ptr_eq(
+            &before,
+            &cursor.get_image(CursorIcon::Default, 1, Duration::ZERO)
+        ));
     }
 }

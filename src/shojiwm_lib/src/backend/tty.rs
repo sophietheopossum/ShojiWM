@@ -941,10 +941,9 @@ pub(crate) fn fullscreen_scanout_window(
         None
     };
     if closing_snapshot_count != 0 {
-        return reject(
-            "closing-snapshot",
-            &|| format!("closing snapshots on output: {closing_snapshot_count}"),
-        );
+        return reject("closing-snapshot", &|| {
+            format!("closing snapshots on output: {closing_snapshot_count}")
+        });
     }
     // Topmost window that actually renders on this output. If that is not
     // the fullscreen window (e.g. a floating window stacked above it), the
@@ -956,7 +955,9 @@ pub(crate) fn fullscreen_scanout_window(
         output_name.as_str(),
         output_geo,
     ) else {
-        return reject("no-window", &|| "no renderable window on output".to_string());
+        return reject("no-window", &|| {
+            "no renderable window on output".to_string()
+        });
     };
     let describe = |window: &smithay::desktop::Window| {
         window
@@ -982,10 +983,9 @@ pub(crate) fn fullscreen_scanout_window(
             .unwrap_or_else(|| "<no toplevel>".to_string())
     };
     let Some(toplevel) = window.toplevel() else {
-        return reject(
-            "no-toplevel",
-            &|| format!("topmost window has no xdg toplevel: {}", describe(window)),
-        );
+        return reject("no-toplevel", &|| {
+            format!("topmost window has no xdg toplevel: {}", describe(window))
+        });
     };
     let (fullscreen, pending_fullscreen) = {
         let committed = is_committed_fullscreen(window);
@@ -1015,10 +1015,9 @@ pub(crate) fn fullscreen_scanout_window(
     // fullscreen transition (configure sent, buffer not resized yet) the
     // normal pipeline keeps rendering the scene below.
     let Some(geometry) = space.element_geometry(window) else {
-        return reject(
-            "no-geometry",
-            &|| format!("fullscreen window has no geometry: {}", describe(window)),
-        );
+        return reject("no-geometry", &|| {
+            format!("fullscreen window has no geometry: {}", describe(window))
+        });
     };
     if geometry.intersection(output_geo) != Some(output_geo) {
         // Everything that feeds the space geometry, so a stuck offset can be
@@ -1026,22 +1025,19 @@ pub(crate) fn fullscreen_scanout_window(
         // root/client rects, the xdg geometry/bbox (client-side offsets such
         // as subsurfaces above the surface) and whether an animation is live.
         let decoration = window_decorations.get(window);
-        return reject(
-            "not-covering",
-            &|| {
-                format!(
-                    "fullscreen window does not cover output: geometry={geometry:?} output={output_geo:?} \
+        return reject("not-covering", &|| {
+            format!(
+                "fullscreen window does not cover output: geometry={geometry:?} output={output_geo:?} \
                      xdg_geometry={:?} bbox={:?} root={:?} client={:?} managed_rect={:?} animation_active={:?} {}",
-                    window.geometry(),
-                    window.bbox(),
-                    decoration.map(|decoration| decoration.layout.root.rect),
-                    decoration.map(|decoration| decoration.client_rect),
-                    decoration.and_then(|decoration| decoration.managed_window.rect.as_ref()),
-                    decoration.map(|decoration| decoration.managed_window_animation_active),
-                    describe(window)
-                )
-            },
-        );
+                window.geometry(),
+                window.bbox(),
+                decoration.map(|decoration| decoration.layout.root.rect),
+                decoration.map(|decoration| decoration.client_rect),
+                decoration.and_then(|decoration| decoration.managed_window.rect.as_ref()),
+                decoration.map(|decoration| decoration.managed_window_animation_active),
+                describe(window)
+            )
+        });
     }
     // No animation transform/fade: effect and transform elements cannot ride
     // direct scanout, so fall back to compositing until the window settles.
@@ -1053,16 +1049,13 @@ pub(crate) fn fullscreen_scanout_window(
         scale,
     );
     if !is_identity_visual_geometry(visual_state) || visual_state.opacity < 1.0 {
-        return reject(
-            "animating",
-            &|| {
-                format!(
-                    "fullscreen window animating: visual={visual_state:?} root={:?} {}",
-                    decoration.layout.root.rect,
-                    describe(window)
-                )
-            },
-        );
+        return reject("animating", &|| {
+            format!(
+                "fullscreen window animating: visual={visual_state:?} root={:?} {}",
+                decoration.layout.root.rect,
+                describe(window)
+            )
+        });
     }
     note_fullscreen_fast_path_reject(output_name.as_str(), None);
     Some(window.clone())
@@ -1165,10 +1158,16 @@ mod fullscreen_reject_tests {
             for _ in 0..2 {
                 wait_out_the_interval();
                 assert!(makes_detail("not-covering"));
-                assert!(!makes_detail("not-covering"), "once an interval, changed or not");
+                assert!(
+                    !makes_detail("not-covering"),
+                    "once an interval, changed or not"
+                );
             }
             note_fullscreen_fast_path_reject(OUTPUT, None);
-            assert!(makes_detail("not-covering"), "the fast path was on in between");
+            assert!(
+                makes_detail("not-covering"),
+                "the fast path was on in between"
+            );
         });
     }
 }
@@ -6984,16 +6983,8 @@ fn render_surface_frame(
                 let name = output.name();
                 let rects: Vec<_> = extra_damage.rects().collect();
                 (
-                    damage::element_for_output(
-                        &format!("{name}:display"),
-                        &rects,
-                        output_geo,
-                    ),
-                    damage::element_for_output(
-                        &format!("{name}:capture"),
-                        &rects,
-                        output_geo,
-                    ),
+                    damage::element_for_output(&format!("{name}:display"), &rects, output_geo),
+                    damage::element_for_output(&format!("{name}:capture"), &rects, output_geo),
                 )
             });
         content_elements.extend(scene_elements);

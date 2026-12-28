@@ -377,7 +377,9 @@ pub(crate) fn hang_report(
     cpu_ratio: Option<f64>,
     last_done: Option<(RequestKind, Instant)>,
 ) -> String {
-    let kind = in_flight.map_or(RequestKind::UNKNOWN, |request| request.kind).name();
+    let kind = in_flight
+        .map_or(RequestKind::UNKNOWN, |request| request.kind)
+        .name();
     let label = in_flight
         .and_then(|request| request.label.as_deref())
         .map(|label| format!(" ({label})"))
@@ -656,8 +658,15 @@ mod tests {
         });
         assert!(matches!(outcome, WaitOutcome::TimedOut));
         assert!(slices.len() >= 2, "{slices:?}");
-        assert!(slices.windows(2).all(|pair| pair[0] < pair[1]), "{slices:?}");
-        assert!(slices.last().is_some_and(|last| *last >= Duration::from_millis(600)));
+        assert!(
+            slices.windows(2).all(|pair| pair[0] < pair[1]),
+            "{slices:?}"
+        );
+        assert!(
+            slices
+                .last()
+                .is_some_and(|last| *last >= Duration::from_millis(600))
+        );
         assert!(started.elapsed() >= Duration::from_millis(500));
 
         tx.send(7).unwrap();
@@ -683,7 +692,10 @@ mod tests {
         };
         let budget = Duration::from_secs(5);
         let looping = hang_report(Some(&request), budget, true, Some(0.99), None);
-        assert!(looping.contains("`invokeKeyBinding` handler (spin)"), "{looping}");
+        assert!(
+            looping.contains("`invokeKeyBinding` handler (spin)"),
+            "{looping}"
+        );
         assert!(looping.contains("endless loop"), "{looping}");
         let waiting = hang_report(Some(&request), budget, true, Some(0.0), None);
         assert!(waiting.contains("never happened"), "{waiting}");

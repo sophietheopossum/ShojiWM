@@ -4036,7 +4036,10 @@ mod tests {
 
     #[test]
     fn opacity_multiplies_into_descendants() {
-        let half = || DecorationStyle { opacity: Some(0.5), ..Default::default() };
+        let half = || DecorationStyle {
+            opacity: Some(0.5),
+            ..Default::default()
+        };
         let root = DecorationNode::new(DecorationNodeKind::Box(BoxNode {
             direction: LayoutDirection::Column,
         }))

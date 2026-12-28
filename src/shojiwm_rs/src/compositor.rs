@@ -340,7 +340,10 @@ impl CursorController {
             return;
         }
         with_registry(|registry| {
-            for (key, value) in [("XCURSOR_THEME", theme.to_owned()), ("XCURSOR_SIZE", size.to_string())] {
+            for (key, value) in [
+                ("XCURSOR_THEME", theme.to_owned()),
+                ("XCURSOR_SIZE", size.to_string()),
+            ] {
                 registry.env.insert(key.to_owned(), value.clone());
                 registry.pending.env_operations.push(RuntimeEnvOperation {
                     key: key.to_owned(),

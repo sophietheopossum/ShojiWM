@@ -3051,7 +3051,8 @@ impl ShojiWM {
         let due = if let Some(force) = force {
             self.runtime_wake_pending = false;
             self.runtime_scheduler_last_frame_tick_at = Some(Instant::now());
-            let _ = self.tick_runtime_scheduler_at(force, Some((output_name, frame_time_ms)), "frame");
+            let _ =
+                self.tick_runtime_scheduler_at(force, Some((output_name, frame_time_ms)), "frame");
             true
         } else {
             false
@@ -3241,7 +3242,10 @@ impl ShojiWM {
                         .output_drawn_windows
                         .get(&name)
                         .is_some_and(|windows| windows.contains(window))
-                    || self.composition_windows.get(&name).is_some_and(|ids| ids.contains(id))
+                    || self
+                        .composition_windows
+                        .get(&name)
+                        .is_some_and(|ids| ids.contains(id))
                     || self
                         .output_compositions
                         .get(&name)
@@ -3289,7 +3293,9 @@ impl ShojiWM {
             let window = self
                 .window_decorations
                 .iter()
-                .find_map(|(window, decoration)| (decoration.snapshot.id == *id).then_some(window))?;
+                .find_map(|(window, decoration)| {
+                    (decoration.snapshot.id == *id).then_some(window)
+                })?;
             for output in self.window_redraw_outputs(window)? {
                 if !outputs.contains(&output) {
                     outputs.push(output);
@@ -3348,8 +3354,8 @@ impl ShojiWM {
             return self.runtime_frame_sync_interval_ms();
         }
 
-        let now_ms = stamp_ms
-            .unwrap_or_else(|| Duration::from(self.clock.now()).as_secs_f64() * 1000.0);
+        let now_ms =
+            stamp_ms.unwrap_or_else(|| Duration::from(self.clock.now()).as_secs_f64() * 1000.0);
         self.sync_runtime_display_state();
         let frame_outputs = self.runtime_frame_outputs();
         let tick = match self.config_runtime.scheduler_tick_with(
@@ -3564,23 +3570,25 @@ impl ShojiWM {
         let generation = self.runtime_wake_generation;
         // Frames normally pick it up within one interval. Only once they have
         // stopped driving the scheduler does it run here, on the wall clock.
-        let fallback =
-            Duration::from_millis(self.runtime_frame_sync_interval_ms() * 2 + 2);
-        let inserted = self
-            .loop_handle
-            .insert_source(Timer::from_duration(fallback), move |_, _, state| {
-                if !state.runtime_wake_pending || state.runtime_wake_generation != generation {
-                    return TimeoutAction::Drop;
-                }
-                if state.frame_driven_runtime_scheduler_active() {
-                    return TimeoutAction::ToDuration(fallback);
-                }
-                state.runtime_wake_pending = false;
-                let _ = state.tick_runtime_scheduler_at(true, None, "wake");
-                TimeoutAction::Drop
-            });
+        let fallback = Duration::from_millis(self.runtime_frame_sync_interval_ms() * 2 + 2);
+        let inserted =
+            self.loop_handle
+                .insert_source(Timer::from_duration(fallback), move |_, _, state| {
+                    if !state.runtime_wake_pending || state.runtime_wake_generation != generation {
+                        return TimeoutAction::Drop;
+                    }
+                    if state.frame_driven_runtime_scheduler_active() {
+                        return TimeoutAction::ToDuration(fallback);
+                    }
+                    state.runtime_wake_pending = false;
+                    let _ = state.tick_runtime_scheduler_at(true, None, "wake");
+                    TimeoutAction::Drop
+                });
         if let Err(error) = inserted {
-            debug!(?error, "failed to arm the runtime wake fallback; ticking now");
+            debug!(
+                ?error,
+                "failed to arm the runtime wake fallback; ticking now"
+            );
             self.runtime_wake_pending = false;
             let _ = self.tick_runtime_scheduler_at(true, None, "wake");
         }
@@ -6045,7 +6053,10 @@ impl ShojiWM {
     pub fn schedule_redraw(&mut self) {
         let caller = std::panic::Location::caller();
         if crate::frame_stats::debugging() {
-            crate::frame_stats::record_redraw_request(caller, self.space.outputs().map(Output::name));
+            crate::frame_stats::record_redraw_request(
+                caller,
+                self.space.outputs().map(Output::name),
+            );
         }
         if crate::env_switch!("SHOJI_REDRAW_STATS") {
             let key = format!("{}:{}", caller.file(), caller.line());
@@ -6998,8 +7009,14 @@ mod frame_scheduler_tick_tests {
 
     #[test]
     fn frame_ticks_only_for_a_due_poll() {
-        assert_eq!(frame_scheduler_tick(true, Some(100.0), false, 100.0), Some(false));
-        assert_eq!(frame_scheduler_tick(true, Some(100.4), false, 100.0), Some(false));
+        assert_eq!(
+            frame_scheduler_tick(true, Some(100.0), false, 100.0),
+            Some(false)
+        );
+        assert_eq!(
+            frame_scheduler_tick(true, Some(100.4), false, 100.0),
+            Some(false)
+        );
         assert_eq!(frame_scheduler_tick(true, Some(101.0), false, 100.0), None);
         assert_eq!(frame_scheduler_tick(true, None, false, 100.0), None);
         assert_eq!(frame_scheduler_tick(false, Some(90.0), false, 100.0), None);
@@ -7007,7 +7024,10 @@ mod frame_scheduler_tick_tests {
 
     #[test]
     fn deferred_wake_forces_the_frame_tick() {
-        assert_eq!(frame_scheduler_tick(true, Some(200.0), true, 100.0), Some(true));
+        assert_eq!(
+            frame_scheduler_tick(true, Some(200.0), true, 100.0),
+            Some(true)
+        );
         assert_eq!(frame_scheduler_tick(false, None, true, 100.0), Some(true));
     }
 }

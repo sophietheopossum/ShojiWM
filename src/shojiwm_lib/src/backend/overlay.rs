@@ -9,7 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{
+    shader_effect::{EffectInstancePipelineCache, apply_overlay_effect},
+    snapshot,
+};
 use crate::runtime_api::RuntimeHost;
+use crate::ssd::{CompiledEffect, EffectInput, EffectInvalidationPolicy, EffectStage, LogicalRect};
 use smithay::{
     backend::renderer::{
         ContextId, Renderer, Texture,
@@ -20,11 +25,6 @@ use smithay::{
     output::Output,
     utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
 };
-use super::{
-    shader_effect::{EffectInstancePipelineCache, apply_overlay_effect},
-    snapshot,
-};
-use crate::ssd::{CompiledEffect, EffectInput, EffectInvalidationPolicy, EffectStage, LogicalRect};
 
 // The existing named-input mechanism keeps the window/layer shader context unchanged.
 pub const SNAPSHOT_NAME: &str = "__shoji_overlay_snapshot";

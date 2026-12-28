@@ -1264,8 +1264,12 @@ fn changes_made_while_evaluating_are_not_stranded() {
     .launch(host.clone());
     runtime.preload().unwrap();
     runtime.enable().unwrap();
-    runtime.evaluate_window(&snapshot("w1", "a", false), 1).unwrap();
-    runtime.evaluate_window(&snapshot("w2", "b", false), 2).unwrap();
+    runtime
+        .evaluate_window(&snapshot("w1", "a", false), 1)
+        .unwrap();
+    runtime
+        .evaluate_window(&snapshot("w2", "b", false), 2)
+        .unwrap();
     runtime.scheduler_tick(3.0).unwrap();
     host.take_wake_request();
 
@@ -1310,14 +1314,22 @@ fn an_evaluation_asks_no_tick_for_its_own_window() {
     .launch(host.clone());
     runtime.preload().unwrap();
     runtime.enable().unwrap();
-    runtime.evaluate_window(&snapshot("w1", "a", false), 1).unwrap();
+    runtime
+        .evaluate_window(&snapshot("w1", "a", false), 1)
+        .unwrap();
     runtime.scheduler_tick(2.0).unwrap();
     host.take_wake_request();
 
-    runtime.evaluate_cached_window("w1", Some(&snapshot("w1", "a", true)), 3, true).unwrap();
+    runtime
+        .evaluate_cached_window("w1", Some(&snapshot("w1", "a", true)), 3, true)
+        .unwrap();
     assert!(!host.take_wake_request(), "the reply carried w1's change");
     let tick = runtime.scheduler_tick(4.0).unwrap();
-    assert!(tick.dirty_managed_window_ids.is_empty(), "{:?}", tick.dirty_managed_window_ids);
+    assert!(
+        tick.dirty_managed_window_ids.is_empty(),
+        "{:?}",
+        tick.dirty_managed_window_ids
+    );
 }
 
 /// Clients that draw their own cursor read it from the environment.
@@ -1326,7 +1338,9 @@ fn the_cursor_is_exported_to_started_processes_and_the_session() {
     let host = RuntimeHost::detached();
     let args = CommonArgs::parse(&[], &[]);
     let mut runtime = RuntimeBoot::new(
-        Box::new(config(|| COMPOSITOR.cursor.configure("Bibata-Modern-Ice", 32))),
+        Box::new(config(|| {
+            COMPOSITOR.cursor.configure("Bibata-Modern-Ice", 32)
+        })),
         &args,
     )
     .launch(host.clone());
@@ -1345,9 +1359,19 @@ fn the_cursor_is_exported_to_started_processes_and_the_session() {
         .iter()
         .map(|operation| (operation.key.as_str(), operation.value.as_deref()))
         .collect();
-    assert_eq!(set, [("XCURSOR_THEME", Some("Bibata-Modern-Ice")), ("XCURSOR_SIZE", Some("32"))]);
+    assert_eq!(
+        set,
+        [
+            ("XCURSOR_THEME", Some("Bibata-Modern-Ice")),
+            ("XCURSOR_SIZE", Some("32"))
+        ]
+    );
     assert_eq!(env.publish, ["XCURSOR_SIZE", "XCURSOR_THEME"]);
-    assert!(messages.iter().any(|message| matches!(message, HostMessage::Cursor(cursor) if cursor.size == 32)));
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, HostMessage::Cursor(cursor) if cursor.size == 32))
+    );
 }
 
 /// A theme no environment can hold (a NUL would panic in `set_var`) or a
@@ -1381,7 +1405,10 @@ fn an_invalid_cursor_is_ignored() {
     assert_eq!(
         set,
         [
-            ("XCURSOR_THEME".to_owned(), Some("Bibata-Modern-Ice".to_owned())),
+            (
+                "XCURSOR_THEME".to_owned(),
+                Some("Bibata-Modern-Ice".to_owned())
+            ),
             ("XCURSOR_SIZE".to_owned(), Some("24".to_owned())),
         ]
     );
