@@ -68,8 +68,8 @@ pub use window_model::{
     WindowMinimizeRequestEventSnapshot, WindowMoveEventSnapshot, WindowMovePhaseSnapshot,
     WindowMoveSourceSnapshot, WindowPositionSnapshot, WindowResizeEdgesSnapshot,
     WindowResizeEventSnapshot, WindowResizePhaseSnapshot, WindowResizePointSnapshot,
-    WindowResizeSourceSnapshot, WindowStateRequestSourceSnapshot, WindowTransform,
-    layer_runtime_id, popup_runtime_id,
+    WindowResizeSourceSnapshot, WindowStateRequestSourceSnapshot, WindowStates,
+    WindowTransform, layer_runtime_id, popup_runtime_id,
 };
 
 /// Top-level decoration tree.

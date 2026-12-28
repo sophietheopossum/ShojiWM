@@ -747,18 +747,15 @@ where
     }
 }
 
-fn states_for_snapshot(
-    snapshot: &crate::ssd::WaylandWindowSnapshot,
-    minimized: bool,
-) -> Vec<WlrToplevelState> {
+fn taskbar_states(window: crate::ssd::WindowStates, minimized: bool) -> Vec<WlrToplevelState> {
     let mut states = Vec::new();
-    if snapshot.is_maximized {
+    if window.is_maximized {
         states.push(WlrToplevelState::Maximized);
     }
     if minimized {
         states.push(WlrToplevelState::Minimized);
     }
-    if snapshot.is_focused && !minimized {
+    if window.is_focused && !minimized {
         // `is_focused` is "which window counts as active", which stays on a
         // window whose minimize left nothing else to take the keyboard (all
         // windows minimized). A minimized window cannot hold the keyboard, and
@@ -768,7 +765,7 @@ fn states_for_snapshot(
         // windows in `ShojiWM::sync_window_activated_states`.
         states.push(WlrToplevelState::Activated);
     }
-    if snapshot.is_fullscreen {
+    if window.is_fullscreen {
         states.push(WlrToplevelState::Fullscreen);
     }
     states
@@ -783,22 +780,26 @@ impl ShojiWM {
         {
             return;
         }
-        let snapshot = self.snapshot_window(window);
-        let minimized = self.wlr_window_is_minimized(window);
+        let window_id = self.window_runtime_id(window);
+        let states = taskbar_states(
+            self.window_states(window, self.activated_window_surface().as_ref()),
+            self.wlr_window_is_minimized(window),
+        );
         let outputs = self.wlr_outputs_for_window(window);
         let all_outputs = self.wlr_all_outputs();
-        let parent = snapshot.parent_id.as_deref().and_then(|parent_id| {
+        let parent_id = self.window_parent_id(window);
+        let parent = parent_id.as_deref().and_then(|parent_id| {
             self.wlr_foreign_toplevel_manager_state
                 .handle_for_window_id(parent_id)
         });
         let handle = self
             .wlr_foreign_toplevel_manager_state
             .new_toplevel::<Self>(
-                snapshot.id.clone(),
+                window_id,
                 title.to_string(),
                 app_id.to_string(),
-                states_for_snapshot(&snapshot, minimized),
-                snapshot.parent_id.clone(),
+                states,
+                parent_id,
                 &outputs,
                 &all_outputs,
                 parent.as_ref(),
@@ -815,22 +816,15 @@ impl ShojiWM {
             return;
         };
         handle.send_title_app_id(title, app_id);
-        let snapshot = self.snapshot_window(window);
-        self.sync_wlr_handle_from_snapshot(window, &handle, &snapshot);
+        self.sync_wlr_handle(window, &handle, self.activated_window_surface().as_ref());
     }
 
     pub fn sync_wlr_foreign_toplevel_states(&mut self) {
-        let windows: Vec<_> = self.space.elements().cloned().collect();
-        for window in windows {
-            let Some(handle) = window
-                .user_data()
-                .get::<WlrForeignToplevelHandle>()
-                .cloned()
-            else {
-                continue;
-            };
-            let snapshot = self.snapshot_window(&window);
-            self.sync_wlr_handle_from_snapshot(&window, &handle, &snapshot);
+        let active = self.activated_window_surface();
+        for window in self.space.elements() {
+            if let Some(handle) = window.user_data().get::<WlrForeignToplevelHandle>() {
+                self.sync_wlr_handle(window, handle, active.as_ref());
+            }
         }
     }
 
@@ -867,21 +861,24 @@ impl ShojiWM {
             .remove_toplevel(&handle);
     }
 
-    fn sync_wlr_handle_from_snapshot(
+    /// Runs for every window of every frame, so it reads the few things a
+    /// taskbar shows instead of building the window's snapshot.
+    fn sync_wlr_handle(
         &self,
         window: &Window,
         handle: &WlrForeignToplevelHandle,
-        snapshot: &crate::ssd::WaylandWindowSnapshot,
+        active: Option<&WlSurface>,
     ) {
-        handle.send_states(states_for_snapshot(
-            snapshot,
+        handle.send_states(taskbar_states(
+            self.window_states(window, active),
             self.wlr_window_is_minimized(window),
         ));
-        let parent = snapshot.parent_id.as_deref().and_then(|parent_id| {
+        let parent_id = self.window_parent_id(window);
+        let parent = parent_id.as_deref().and_then(|parent_id| {
             self.wlr_foreign_toplevel_manager_state
                 .handle_for_window_id(parent_id)
         });
-        handle.send_parent(snapshot.parent_id.clone(), parent.as_ref());
+        handle.send_parent(parent_id, parent.as_ref());
         let outputs = self.wlr_outputs_for_window(window);
         handle.send_outputs(&outputs);
     }
@@ -1086,7 +1083,7 @@ impl WlrForeignToplevelManagerHandler for ShojiWM {
         let window_id = handle.window_id();
         self.space
             .elements()
-            .find(|window| self.snapshot_window(window).id == window_id)
+            .find(|window| self.window_runtime_id(window) == window_id)
             .cloned()
     }
 
@@ -1105,10 +1102,9 @@ impl WlrForeignToplevelManagerHandler for ShojiWM {
         handle: &WlrForeignToplevelHandle,
     ) -> Option<WlrForeignToplevelHandle> {
         let window = self.wlr_foreign_toplevel_window(handle)?;
-        let snapshot = self.snapshot_window(&window);
-        let parent_id = snapshot.parent_id.as_deref()?;
+        let parent_id = self.window_parent_id(&window)?;
         self.wlr_foreign_toplevel_manager_state
-            .handle_for_window_id(parent_id)
+            .handle_for_window_id(&parent_id)
     }
 
     fn wlr_foreign_toplevel_activate(&mut self, handle: &WlrForeignToplevelHandle) {
@@ -1209,36 +1205,12 @@ macro_rules! delegate_wlr_foreign_toplevel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ssd::{
-        DecorationInteractionSnapshot, WaylandWindowSnapshot, WindowPositionSnapshot,
-    };
+    use crate::ssd::WindowStates;
 
-    fn snapshot(is_focused: bool) -> WaylandWindowSnapshot {
-        WaylandWindowSnapshot {
-            output_name: None,
-            plasma: None,
-            minimized_geometry: None,
-            foreign_toplevel_id: None,
-            tag: None,
-            pid: None,
-            content_type: None,
-            id: "w".into(),
-            title: "w".into(),
-            app_id: Some("app".into()),
-            position: WindowPositionSnapshot::default(),
-            rect: WindowPositionSnapshot::default(),
+    fn window(is_focused: bool) -> WindowStates {
+        WindowStates {
             is_focused,
-            is_floating: true,
-            is_maximized: false,
-            is_fullscreen: false,
-            is_xwayland: false,
-            decoration: Default::default(),
-            size_constraints: Default::default(),
-            is_resizable: true,
-            is_transient: false,
-            parent_id: None,
-            icon: None,
-            interaction: DecorationInteractionSnapshot::default(),
+            ..WindowStates::default()
         }
     }
 
@@ -1247,21 +1219,21 @@ mod tests {
     // it keep minimizing the already minimized window.
     #[test]
     fn minimized_window_is_not_activated() {
-        let states = states_for_snapshot(&snapshot(true), true);
+        let states = taskbar_states(window(true), true);
         assert!(states.contains(&WlrToplevelState::Minimized));
         assert!(!states.contains(&WlrToplevelState::Activated));
     }
 
     #[test]
     fn focused_window_is_activated() {
-        let states = states_for_snapshot(&snapshot(true), false);
+        let states = taskbar_states(window(true), false);
         assert!(states.contains(&WlrToplevelState::Activated));
         assert!(!states.contains(&WlrToplevelState::Minimized));
     }
 
     #[test]
     fn unfocused_window_is_not_activated() {
-        let states = states_for_snapshot(&snapshot(false), false);
+        let states = taskbar_states(window(false), false);
         assert!(!states.contains(&WlrToplevelState::Activated));
     }
 }

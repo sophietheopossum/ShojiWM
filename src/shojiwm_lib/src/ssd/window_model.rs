@@ -935,7 +935,49 @@ pub enum WaylandWindowAction {
     CancelAnimation,
 }
 
+/// The states of a window that taskbars show and its decoration follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WindowStates {
+    pub is_focused: bool,
+    pub is_maximized: bool,
+    pub is_fullscreen: bool,
+}
+
 impl ShojiWM {
+    /// The states of [`Self::snapshot_window`], without building the snapshot.
+    /// `active` is [`Self::activated_window_surface`], which looks at every
+    /// layer: a caller with many windows asks for it once.
+    pub fn window_states(&self, window: &Window, active: Option<&WlSurface>) -> WindowStates {
+        // ShojiWM keeps no maximized or fullscreen state for X11 windows.
+        let (is_maximized, is_fullscreen) = window.toplevel().map_or((false, false), |toplevel| {
+            toplevel.with_pending_state(|state| {
+                (
+                    state.states.contains(xdg_toplevel::State::Maximized),
+                    state.states.contains(xdg_toplevel::State::Fullscreen),
+                )
+            })
+        });
+        WindowStates {
+            // Active window, not raw keyboard focus: a layer-shell panel that
+            // borrowed the keyboard must not make every window report itself as
+            // unfocused. See `ShojiWM::activated_window_surface`.
+            is_focused: active
+                .is_some_and(|surface| Self::window_matches_root_surface(window, surface)),
+            is_maximized,
+            is_fullscreen,
+        }
+    }
+
+    /// The `parent_id` of [`Self::snapshot_window`], without building the
+    /// snapshot.
+    pub fn window_parent_id(&self, window: &Window) -> Option<String> {
+        if let Some(toplevel) = window.toplevel() {
+            return self.runtime_id_for_toplevel_surface(&toplevel.parent()?);
+        }
+        let parent = window.x11_surface()?.is_transient_for()?;
+        Some(format!("x11:{parent}"))
+    }
+
     /// The `id` of [`Self::snapshot_window`], without building the snapshot:
     /// a caller that wants only the id (the decoration pass does, for every
     /// window of every frame) need not pay for the title, the focus lookup
@@ -983,26 +1025,12 @@ impl ShojiWM {
         });
         let size_constraints = window_size_constraints(min_size, max_size);
         let is_resizable = window_constraints_are_resizable(min_size, max_size);
-        let parent_surface = toplevel.parent();
-        let parent_id = parent_surface
-            .as_ref()
-            .and_then(|surface| self.runtime_id_for_toplevel_surface(surface));
-        let is_transient = parent_surface.is_some();
-
-        // Active window, not raw keyboard focus: a layer-shell panel that
-        // borrowed the keyboard must not make every window report itself as
-        // unfocused. See `ShojiWM::activated_window_surface`.
-        let is_focused = self
-            .activated_window_surface()
-            .is_some_and(|surface| Self::window_matches_root_surface(window, &surface));
-        let (_pending_activated, is_maximized, is_fullscreen) =
-            toplevel.with_pending_state(|state| {
-                (
-                    state.states.contains(xdg_toplevel::State::Activated),
-                    state.states.contains(xdg_toplevel::State::Maximized),
-                    state.states.contains(xdg_toplevel::State::Fullscreen),
-                )
-            });
+        let is_transient = toplevel.parent().is_some();
+        let WindowStates {
+            is_focused,
+            is_maximized,
+            is_fullscreen,
+        } = self.window_states(window, self.activated_window_surface().as_ref());
         let position = self
             .space
             .element_location(window)
@@ -1046,7 +1074,7 @@ impl ShojiWM {
             size_constraints,
             is_resizable,
             is_transient,
-            parent_id,
+            parent_id: self.window_parent_id(window),
             icon: app_id.as_ref().map(|name| WindowIconSnapshot {
                 name: Some(name.clone()),
                 bytes: None,
@@ -1101,15 +1129,13 @@ impl ShojiWM {
         let max_size = x11.max_size().unwrap_or_default();
         let size_constraints = window_size_constraints(min_size, max_size);
         let is_resizable = window_constraints_are_resizable(min_size, max_size);
-        let transient_for = x11.is_transient_for();
-        let parent_id = transient_for.map(|parent| format!("x11:{parent}"));
+        let parent_id = self.window_parent_id(window);
         let is_transient = parent_id.is_some() || x11.is_modal();
-
-        // Active window, not raw keyboard focus — see the xdg-toplevel branch
-        // above and `ShojiWM::activated_window_surface`.
-        let is_focused = self
-            .activated_window_surface()
-            .is_some_and(|surface| Self::window_matches_root_surface(window, &surface));
+        let WindowStates {
+            is_focused,
+            is_maximized,
+            is_fullscreen,
+        } = self.window_states(window, self.activated_window_surface().as_ref());
 
         let position = self
             .space
@@ -1146,8 +1172,8 @@ impl ShojiWM {
             rect,
             is_focused,
             is_floating: true,
-            is_maximized: false,
-            is_fullscreen: false,
+            is_maximized,
+            is_fullscreen,
             is_xwayland: true,
             decoration: WindowDecorationStateSnapshot {
                 protocol: WindowDecorationProtocolSnapshot::Xwayland,

@@ -372,7 +372,7 @@ impl ShojiWM {
         if window.user_data().get::<PlasmaWindowHandle>().is_some() {
             return;
         }
-        let uuid = self.snapshot_window(window).id;
+        let uuid = self.window_runtime_id(window);
         let state = &mut self.plasma_window_management_state;
         let handle = PlasmaWindowHandle::new(state.next_internal_id, uuid);
         state.next_internal_id = state.next_internal_id.wrapping_add(1).max(1);
@@ -447,7 +447,11 @@ impl ShojiWM {
     /// [`Self::sync_plasma_window`] for every window: focus, minimize,
     /// geometry and stacking changes land here.
     pub fn sync_plasma_window_states(&mut self) {
-        if self.plasma_window_management_state.handles.is_empty() {
+        // Mostly no such taskbar runs. A client that holds no window object
+        // is still told the stacking order.
+        let state = &self.plasma_window_management_state;
+        if state.managers.is_empty() && !state.handles.iter().any(PlasmaWindowHandle::has_resources)
+        {
             return;
         }
         let windows: Vec<Window> = self.space.elements().cloned().collect();
@@ -525,7 +529,7 @@ impl ShojiWM {
         // Not on minimized windows: when a minimize leaves nothing else to
         // take the keyboard, the snapshot keeps `is_focused` on the minimized
         // window, and a taskbar toggling on `active` would never restore it.
-        // `states_for_snapshot` applies the same correction for wlr clients.
+        // `taskbar_states` applies the same correction for wlr clients.
         set(flag::ACTIVE, snapshot.is_focused && !minimized);
         set(flag::MINIMIZED, minimized);
         set(flag::MAXIMIZED, snapshot.is_maximized);
@@ -611,7 +615,7 @@ impl ShojiWM {
 
     /// A taskbar entry moved: send the window's snapshot to the runtime again.
     fn plasma_minimized_geometry_changed(&mut self, window: &Window) {
-        let window_id = self.snapshot_window(window).id;
+        let window_id = self.window_runtime_id(window);
         self.runtime_dirty_window_ids.insert(window_id.clone());
         self.runtime_managed_only_window_ids.remove(&window_id);
         self.runtime_node_only_window_ids.remove(&window_id);
