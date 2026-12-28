@@ -120,15 +120,16 @@ impl ClipCorners {
 }
 
 /// Color-management tags of a window's surface tree, keyed by the element id
-/// `WaylandSurfaceRenderElement` derives from each surface.
+/// `WaylandSurfaceRenderElement` derives from each surface. Empty while no
+/// surface has had one that needs converting.
 fn surface_descriptions(
     window: &Window,
 ) -> std::collections::HashMap<Id, crate::color::ImageDescription> {
     match window.underlying_surface() {
-        // Skipped entirely until something in the session has ever been
-        // tagged, which is one relaxed atomic load in the common case.
+        // Skipped entirely until something in the session has ever needed
+        // converting, which is one relaxed atomic load in the common case.
         WindowSurface::Wayland(toplevel)
-            if crate::protocols::color_management::any_surface_tagged() =>
+            if crate::protocols::color_management::any_surface_needs_conversion() =>
         {
             let mut found = std::collections::HashMap::new();
             with_surface_tree_downward(
@@ -1167,6 +1168,11 @@ pub fn clipped_surface_elements(
     // SSD clip is allowed to crop the client surface tree.
     let clip = clip.filter(|clip| clip.clips_surface);
 
+    let elements = surface_elements(window, renderer, location, output_scale, alpha);
+    if clip.is_none() || crate::env_flag!("SHOJI_GAP_BYPASS_CLIP") {
+        return color_converted_surface_elements(window, renderer, elements, output_scale);
+    }
+
     // Color-management tag for the window's root surface, applied to every
     // element in its tree. Approximation: subsurfaces are distinct protocol
     // surfaces and may carry their own descriptions, so a player that puts
@@ -1181,11 +1187,6 @@ pub fn clipped_surface_elements(
     // smithay's surface-tree walk (and its view-offset handling) as the single
     // source of truth for positioning.
     let surface_descriptions = surface_descriptions(window);
-
-    let elements = surface_elements(window, renderer, location, output_scale, alpha);
-    if clip.is_none() || crate::env_flag!("SHOJI_GAP_BYPASS_CLIP") {
-        return color_converted_surface_elements(window, renderer, elements, output_scale);
-    }
 
     let mut debug_app_id: Option<String> = None;
     let debug_label = match window.underlying_surface() {

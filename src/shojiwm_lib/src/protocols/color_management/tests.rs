@@ -290,13 +290,42 @@ fn description_waits_for_surface_commit() {
         None,
         "uncommitted description became current"
     );
-    assert!(super::any_surface_tagged());
     surface.commit();
     test.sync();
     assert_eq!(test.current(0), Some(ImageDescription::SRGB));
     surface.commit();
     test.sync();
     assert_eq!(test.current(0), Some(ImageDescription::SRGB));
+}
+
+#[test]
+fn only_a_tag_that_needs_converting_makes_windows_look_for_tags() {
+    use crate::color::{ColorPrimaries, TransferCharacteristics};
+
+    // The flag is one for the whole program and never cleared: no other test
+    // may tag a surface as anything but sRGB.
+    let mut test = TestClient::new();
+    let surface = test.surface();
+    let control = test.control(&surface);
+    let srgb = test.description();
+    control.set_image_description(&srgb, RenderIntent::Perceptual);
+    // What an SDR output prefers, brightness and all, is sRGB too.
+    let preferred = test.preferred_description(&surface);
+    control.set_image_description(&preferred, RenderIntent::Perceptual);
+    surface.commit();
+    test.sync();
+    assert_eq!(test.current(0), Some(PREFERRED_DESCRIPTION));
+    assert!(!super::any_surface_needs_conversion());
+
+    test.server.preferred = ImageDescription {
+        tf: TransferCharacteristics::St2084Pq,
+        primaries: ColorPrimaries::Bt2020,
+        ..ImageDescription::SRGB
+    };
+    let hdr = test.preferred_description(&surface);
+    control.set_image_description(&hdr, RenderIntent::Perceptual);
+    test.sync();
+    assert!(super::any_surface_needs_conversion());
 }
 
 #[test]

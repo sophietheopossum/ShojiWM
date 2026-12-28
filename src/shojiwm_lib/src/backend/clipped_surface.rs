@@ -1827,6 +1827,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_srgb_in_srgb_primaries_needs_no_conversion() {
+        use crate::color::{ColorPrimaries, ImageDescription, TransferCharacteristics};
+
+        assert!(!super::needs_color_conversion(None));
+        for primaries in [ColorPrimaries::Srgb, ColorPrimaries::Bt2020] {
+            for tf in [
+                TransferCharacteristics::Srgb,
+                TransferCharacteristics::St2084Pq,
+                TransferCharacteristics::ExtLinear,
+            ] {
+                let description = ImageDescription { primaries, tf, ..ImageDescription::SRGB };
+                assert_eq!(
+                    super::needs_color_conversion(Some(description)),
+                    description != ImageDescription::SRGB,
+                    "{description:?}"
+                );
+            }
+        }
+    }
+
     fn logical(x: f32, y: f32, width: f32, height: f32) -> crate::backend::visual::SnappedLogicalRect {
         crate::backend::visual::SnappedLogicalRect { x, y, width, height }
     }

@@ -163,20 +163,22 @@ fn with_color_surface_data<T>(surface: &WlSurface, f: impl FnOnce(&ColorSurfaceD
     })
 }
 
-/// Set once any surface is ever tagged, and never cleared.
+/// Set once any surface is ever tagged as something that needs converting, and
+/// never cleared. Plain sRGB is drawn like no tag at all, so it does not count.
 ///
 /// The render path has to walk a window's surface tree to find per-subsurface
-/// descriptions, and almost no session ever has a tagged surface at all. This
-/// turns that walk into a single relaxed load in the common case. Deliberately
-/// sticky rather than a live count: untagging is rare, the walk is cheap, and a
-/// stale `true` only costs a walk that finds nothing — whereas a stale `false`
-/// would silently skip the conversion.
-static ANY_SURFACE_TAGGED: AtomicBool = AtomicBool::new(false);
+/// descriptions, and most sessions never have one it must convert. This turns
+/// that walk into a single relaxed load in the common case. Deliberately sticky
+/// rather than a live count: untagging is rare, the walk is cheap, and a stale
+/// `true` only costs a walk that finds nothing — whereas a stale `false` would
+/// silently skip the conversion.
+static ANY_SURFACE_NEEDS_CONVERSION: AtomicBool = AtomicBool::new(false);
 
-/// Whether any surface has ever carried an image description this session.
-/// A `false` return means the render path can skip its per-window tree walk.
-pub fn any_surface_tagged() -> bool {
-    ANY_SURFACE_TAGGED.load(Ordering::Relaxed)
+/// Whether any surface has ever carried an image description that needs
+/// converting this session. A `false` return means the render path can skip its
+/// per-window tree walk.
+pub fn any_surface_needs_conversion() -> bool {
+    ANY_SURFACE_NEEDS_CONVERSION.load(Ordering::Relaxed)
 }
 
 /// Render-side read from `SurfaceData` the caller already holds.
@@ -633,7 +635,9 @@ where
                     return;
                 };
                 set_pending_description(&data.surface, Some(description));
-                ANY_SURFACE_TAGGED.store(true, Ordering::Relaxed);
+                if crate::backend::clipped_surface::needs_color_conversion(Some(description)) {
+                    ANY_SURFACE_NEEDS_CONVERSION.store(true, Ordering::Relaxed);
+                }
             }
             wp_color_management_surface_v1::Request::UnsetImageDescription => {
                 if data.surface.is_alive() {
