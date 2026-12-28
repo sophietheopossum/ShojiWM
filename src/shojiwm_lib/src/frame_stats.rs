@@ -42,6 +42,9 @@ pub struct OutputFrames {
     /// Of those, the ones the frame gate kept from repainting the swapchain
     /// (`crate::backend::frame_gate`).
     pub unchanged: u64,
+    /// Refresh periods without a render because only commits that change
+    /// nothing drawn came (`PerfOption::CommitGate`).
+    pub spared: u64,
     /// Frames the GPU was still drawing when their render returned, committed
     /// once their fence signalled.
     pub held_for_gpu: u64,

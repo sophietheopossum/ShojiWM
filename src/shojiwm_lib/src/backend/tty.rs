@@ -1268,6 +1268,8 @@ struct SurfaceData {
     /// Keeps a redraw with nothing new from repainting the swapchain; see
     /// [`FrameGate`]. Keyed by the clear color and frame flags drawn with.
     frame_gate: FrameGate<([f32; 4], FrameFlags), TtyRenderFrameResult>,
+    /// When the last render was, if it found nothing new to show.
+    empty_render_at: Option<Instant>,
     frame_pending: bool,
     /// Latency diagnostic (`SHOJI_LATENCY_TRACE`): see [`LatencyInFlight`].
     latency_in_flight: Option<LatencyInFlight>,
@@ -2245,6 +2247,7 @@ impl SurfaceData {
             available_modes,
             blink_damage_tracker: OutputDamageTracker::from_output(&output),
             frame_gate: FrameGate::new(OutputDamageTracker::from_output(&output)),
+            empty_render_at: None,
             frame_pending: false,
             latency_in_flight: None,
             queued_at: None,
@@ -2676,6 +2679,7 @@ fn reset_surface_after_tty_pause(surface: &mut SurfaceData) {
     surface.frame_callback_timer_armed = false;
     surface.commit_timing_timer_armed = false;
     surface.next_frame_target = None;
+    surface.empty_render_at = None;
     // The vblank phase does not survive losing DRM access, and the grid would keep placing
     // frames on the old one for dozens of flips.
     surface.vblank_observations.clear();
@@ -5233,15 +5237,85 @@ fn fast_cursor_move_inner(
     }
 }
 
+/// The longest an output goes without a render while clients commit to it.
+const LONGEST_SPARED: Duration = Duration::from_millis(250);
+
+/// Give the clients whose commits changed nothing drawn (`ShojiWM::schedule_window_callbacks`)
+/// their frame callbacks at the next estimated vblank, without the render before it: when the
+/// last one came out empty and nothing else is up, this one would too. Renders where that is not
+/// so.
+fn settle_unchanged_commits(state: &mut ShojiWM, loop_handle: &LoopHandle<'_, ShojiWM>) {
+    let names = std::mem::take(&mut state.unchanged_commit_outputs);
+    if names.is_empty() || state.redraw_all_outputs {
+        return;
+    }
+    // What a render may have to do besides showing the windows.
+    let more_to_do = !state.managed_window_animations.is_empty()
+        || !state.closing_window_snapshots.is_empty()
+        || state.runtime_poll_dirty
+        || !state.runtime_dirty_window_ids.is_empty()
+        || !state.image_copy_capture_pending.is_empty()
+        || !state.hyprland_toplevel_export_state.pending.is_empty()
+        || state.current_pointer_image.as_ref().is_some_and(|shown| {
+            state
+                .cursor_theme
+                .moved_on(shown, state.start_time.elapsed())
+        });
+    let now = Duration::from(state.clock.now());
+    for name in names {
+        if state.pending_output_redraws.contains(&name) {
+            continue;
+        }
+        let renders = state.runtime_output_render_enabled(&name);
+        let surface = state.tty_backends.iter_mut().find_map(|(node, backend)| {
+            let mut surfaces = backend.surfaces.iter_mut();
+            surfaces
+                .find(|(_, surface)| surface.output.name() == name)
+                .map(|(crtc, surface)| (*node, *crtc, surface))
+        });
+        let Some((node, crtc, surface)) = surface else {
+            continue;
+        };
+        let spared = !more_to_do
+            && renders
+            && !surface.powered_off
+            && !state
+                .screencopy_state
+                .has_screencopy_for_output(&surface.output)
+            && surface
+                .empty_render_at
+                .is_some_and(|at| at.elapsed() < LONGEST_SPARED);
+        match surface.redraw_state {
+            TtyRedrawState::Idle if spared => {
+                let generation = surface.frame_callback_timer_generation.wrapping_add(1);
+                surface.frame_callback_timer_generation = generation;
+                surface.redraw_state = TtyRedrawState::WaitingForEstimatedVBlank {
+                    queued: false,
+                    generation,
+                };
+                crate::frame_stats::record(&name, |frames| frames.spared += 1);
+                schedule_estimated_vblank_callback(loop_handle, state, node, crtc, now);
+            }
+            // The timer that sends them is running.
+            TtyRedrawState::WaitingForEstimatedVBlank { .. } if spared => {}
+            _ => state.schedule_output_redraw(&name),
+        }
+    }
+}
+
 pub fn render_if_needed(
     state: &mut ShojiWM,
     loop_handle: &LoopHandle<'_, ShojiWM>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if !state.needs_redraw {
+    if !state.needs_redraw && state.unchanged_commit_outputs.is_empty() {
         return Ok(());
     }
     if !state.tty_session_active {
         trace!("skipping tty redraw while session is inactive");
+        return Ok(());
+    }
+    settle_unchanged_commits(state, loop_handle);
+    if !state.needs_redraw {
         return Ok(());
     }
 
@@ -7666,6 +7740,7 @@ fn render_surface_frame(
                 return Err(err);
             }
         };
+        surface.empty_render_at = result.is_empty.then(Instant::now);
         crate::frame_stats::record_render(&output.name(), !gated);
         if gated {
             crate::frame_stats::record(&output.name(), |frames| frames.unchanged += 1);

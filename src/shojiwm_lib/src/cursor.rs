@@ -229,6 +229,18 @@ impl Cursor {
         });
         frame(time.as_millis() as u32, size, icons)
     }
+
+    /// Whether `get_image` would now return another image than `shown`, which it returned before:
+    /// the next one of an animated cursor, or one of a theme loaded since.
+    pub fn moved_on(&self, shown: &PointerImage, time: Duration) -> bool {
+        self.cache
+            .values()
+            .find(|images| images.iter().any(|image| Arc::ptr_eq(image, &shown.image)))
+            .is_none_or(|images| {
+                let now = frame(time.as_millis() as u32, self.size * shown.scale, images);
+                !Arc::ptr_eq(&now, &shown.image)
+            })
+    }
 }
 
 fn default_icon_cache(theme: &CursorTheme, name: &str) -> HashMap<CursorIcon, Vec<Arc<Image>>> {
@@ -328,6 +340,28 @@ fn load_icon(theme: &CursorTheme, icon: CursorIcon) -> Option<Vec<Arc<Image>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_animated_cursor_moves_on_and_a_still_one_does_not() {
+        let mut cursor = Cursor::from_config("__shojiwm_test_missing_theme__".into(), 24);
+        // Each stands for a millisecond.
+        let image = || Arc::new(fallback_cursor_image());
+        cursor.cache.insert(CursorIcon::Default, vec![image()]);
+        cursor
+            .cache
+            .insert(CursorIcon::Wait, vec![image(), image()]);
+        for (icon, animated) in [(CursorIcon::Default, false), (CursorIcon::Wait, true)] {
+            let image = cursor.get_image(icon, 1, Duration::ZERO);
+            let shown = PointerImage { image, scale: 1 };
+            assert!(!cursor.moved_on(&shown, Duration::ZERO));
+            assert_eq!(cursor.moved_on(&shown, Duration::from_millis(1)), animated);
+        }
+        let shown = PointerImage {
+            image: image(),
+            scale: 1,
+        };
+        assert!(cursor.moved_on(&shown, Duration::ZERO), "of another theme");
+    }
 
     #[test]
     fn runtime_config_reloads_only_when_needed() {

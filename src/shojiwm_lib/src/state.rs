@@ -527,6 +527,9 @@ pub struct ShojiWM {
     pub pending_output_redraws: std::collections::HashSet<String>,
     /// A redraw of every output is pending (`schedule_redraw`).
     pub redraw_all_outputs: bool,
+    /// Outputs of windows whose clients wait for frame callbacks only
+    /// (`schedule_window_callbacks`).
+    pub unchanged_commit_outputs: std::collections::HashSet<String>,
     /// The frame the tty backend is rendering (`schedule_window_redraw`).
     pub frame_in_preparation: Option<FramePreparation>,
     /// The windows each output's last frame drew from its own stack, so a
@@ -2162,6 +2165,7 @@ impl ShojiWM {
             runtime_schedule_last_timer_tick_ms: None,
             pending_output_redraws: Default::default(),
             redraw_all_outputs: false,
+            unchanged_commit_outputs: Default::default(),
             frame_in_preparation: None,
             output_drawn_windows: HashMap::new(),
             frame_pacing: Default::default(),
@@ -3188,6 +3192,17 @@ impl ShojiWM {
         }
         match self.window_redraw_outputs(window) {
             Some(outputs) => self.schedule_change_redraw(outputs),
+            None => self.schedule_redraw(),
+        }
+    }
+
+    /// A commit of `window` changed nothing drawn: its client waits for its frame callbacks, not
+    /// for a frame. The tty backend decides at the end of the dispatch, when it knows what else
+    /// came, which of the outputs still need one (`settle_unchanged_commits`).
+    #[track_caller]
+    pub fn schedule_window_callbacks(&mut self, window: &Window) {
+        match self.window_redraw_outputs(window) {
+            Some(outputs) => self.unchanged_commit_outputs.extend(outputs),
             None => self.schedule_redraw(),
         }
     }

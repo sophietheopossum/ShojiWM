@@ -41,7 +41,7 @@ struct TearingControlSurfaceData {
     pending_prefer_tearing: AtomicBool,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct TearingControlCachedState {
     prefer_tearing: bool,
 }
@@ -53,6 +53,10 @@ impl Cacheable for TearingControlCachedState {
 
     fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
         *into = self;
+    }
+
+    fn changes(&self, current: &Self) -> bool {
+        self != current
     }
 }
 

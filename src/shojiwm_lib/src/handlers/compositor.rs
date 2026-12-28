@@ -404,6 +404,27 @@ fn committed_extent_changed(window: &smithay::desktop::Window) -> bool {
         .is_none_or(|committed| committed.replace(window.geometry(), window.bbox()))
 }
 
+/// Whether any surface of `window` changed since this was last asked. All of them, not the one that
+/// committed: a synchronized subsurface changes with its parent's commit, and one that is gone or
+/// restacked leaves only its parent to tell.
+fn take_window_changed(window: &smithay::desktop::Window) -> bool {
+    let mut changed = false;
+    window.with_surfaces(|_, states| changed |= states.cached_state.take_changed());
+    changed
+}
+
+/// Whether a commit to `surface`, of `window`, left what the window shows and where it takes input
+/// as it was, so that its client needs no frame for it, only its frame callbacks. The estimated
+/// vblank that sends those serves a surface on its primary output; one with none still needs a
+/// frame. Asks for each commit once: what the window's surfaces changed is forgotten here.
+fn commit_changed_nothing(window: &smithay::desktop::Window, surface: &WlSurface) -> bool {
+    !take_window_changed(window)
+        && crate::perf_options::PerfOption::CommitGate.enabled()
+        && with_states(surface, |states| {
+            smithay::desktop::utils::surface_primary_scanout_output(surface, states).is_some()
+        })
+}
+
 /// The `Space` location that keeps a window's client rect still when its geometry origin moves.
 ///
 /// ShojiWM stores a window's location as its surface origin, which is the client rect's origin
@@ -748,6 +769,10 @@ impl CompositorHandler for ShojiWM {
                 self.install_foreign_toplevel(&window);
             }
             let extent_changed = committed_extent_changed(&window);
+            // The winit backend has no vblank to send callbacks at without a frame.
+            let unchanged = commit_changed_nothing(&window, surface)
+                && !extent_changed
+                && !self.tty_backends.is_empty();
             // Taskbars need nothing here: title, app_id and parent changes are
             // sent as they arrive, the rest at the end of each decoration refresh.
             let window_id = self.window_runtime_id(&window);
@@ -855,7 +880,11 @@ impl CompositorHandler for ShojiWM {
                 );
             }
             self.window_commit_times.insert(window.clone(), commit_time);
-            if self.window_allows_render(&window) || self.window_drawn_by_composition(&window) {
+            let drawn =
+                self.window_allows_render(&window) || self.window_drawn_by_composition(&window);
+            if drawn && unchanged {
+                self.schedule_window_callbacks(&window);
+            } else if drawn {
                 self.snapshot_dirty_window_ids.insert(window_id.clone());
                 self.window_source_damage
                     .extend(
@@ -1211,6 +1240,109 @@ mod tests {
         assert_eq!(committed.replace(point(0, 0)), Some(point(26, 23)));
         assert_eq!(committed.replace(point(0, 0)), None);
         assert_eq!(committed.replace(point(26, 23)), Some(point(0, 0)));
+    }
+
+    /// A commit counts as a change unless it only asks for an answer or repeats what is set.
+    #[test]
+    fn a_commit_that_changes_a_window_is_told_from_one_that_does_not() {
+        use wayland_client::protocol::{
+            wl_compositor::WlCompositor, wl_subcompositor::WlSubcompositor,
+        };
+        use wayland_protocols::wp::{
+            alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1,
+            viewporter::client::wp_viewporter::WpViewporter,
+        };
+
+        let mut test = crate::presentation_test_client::TestClient::new();
+        let compositor: WlCompositor = test.bind();
+        let subcompositor: WlSubcompositor = test.bind();
+        let (alpha, viewport): (WpAlphaModifierV1, WpViewporter) = (test.bind(), test.bind());
+        let (surface, xdg, buffer, qh) = test.toplevel();
+        let (surface, xdg, buffer) = (surface.clone(), xdg.clone(), buffer.clone());
+        let alpha = alpha.get_surface(&surface, &qh, ());
+        let viewport = viewport.get_viewport(&surface, &qh, ());
+        let region = compositor.create_region(&qh, ());
+        region.add(0, 0, 50, 50);
+        let same_region = compositor.create_region(&qh, ());
+        same_region.add(0, 0, 50, 50);
+        let children = [(), ()].map(|()| {
+            let child = compositor.create_surface(&qh, ());
+            let handle = subcompositor.get_subsurface(&child, &surface, &qh, ());
+            child.attach(Some(&buffer), 0, 0);
+            child.commit();
+            (child, handle)
+        });
+        let [(first, first_handle), (second, second_handle)] = &children;
+        surface.commit();
+        test.sync();
+        assert!(take_window_changed(&test.window()));
+        assert!(!take_window_changed(&test.window()), "asked again");
+
+        let mut check = |what: &str, changed: bool, requests: &dyn Fn()| {
+            requests();
+            surface.commit();
+            test.sync();
+            assert_eq!(take_window_changed(&test.window()), changed, "{what}");
+        };
+        let callback = || drop(surface.frame(&qh, ()));
+        check("nothing", false, &|| ());
+        check("a frame callback", false, &callback);
+        check("the same buffer again", true, &|| {
+            surface.attach(Some(&buffer), 0, 0)
+        });
+        check("damage", true, &|| surface.damage(0, 0, 5, 5));
+        check("an opacity", true, &|| alpha.set_multiplier(7));
+        check("the same opacity", false, &|| alpha.set_multiplier(7));
+        check("a crop", true, &|| {
+            viewport.set_source(0.0, 0.0, 50.0, 50.0)
+        });
+        check("the same crop", false, &|| {
+            viewport.set_source(0.0, 0.0, 50.0, 50.0)
+        });
+        check("a size", true, &|| viewport.set_destination(80, 80));
+        check("an input region", true, &|| {
+            surface.set_input_region(Some(&region))
+        });
+        check("the same input region", false, &|| {
+            surface.set_input_region(Some(&same_region))
+        });
+        check("no input region", true, &|| surface.set_input_region(None));
+        check("an opaque region", true, &|| {
+            surface.set_opaque_region(Some(&region))
+        });
+        check("the same opaque region", false, &|| {
+            surface.set_opaque_region(Some(&same_region))
+        });
+        check("a window geometry", true, &|| {
+            xdg.set_window_geometry(1, 1, 60, 60)
+        });
+        check("a subsurface's place", true, &|| {
+            first_handle.set_position(4, 4)
+        });
+        check("the same place", false, &|| first_handle.set_position(4, 4));
+        check("subsurfaces in another order", true, &|| {
+            first_handle.place_above(second)
+        });
+        check("a synchronized subsurface's picture", true, &|| {
+            first.damage(0, 0, 5, 5);
+            first.commit();
+        });
+        check(
+            "a frame callback of a synchronized subsurface",
+            false,
+            &|| {
+                first.frame(&qh, ());
+                first.commit();
+            },
+        );
+        check("a subsurface's role gone", true, &|| {
+            second_handle.destroy()
+        });
+        check("a subsurface gone", true, &|| {
+            first_handle.destroy();
+            first.destroy();
+        });
+        check("nothing at the end", false, &callback);
     }
 
     #[test]

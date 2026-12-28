@@ -22,12 +22,15 @@ use smithay::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor,
-        wl_subsurface, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool,
+        wl_subcompositor, wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
+};
+use wayland_protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
@@ -66,6 +69,7 @@ impl TestClient {
             popups: PopupManager::default(),
         };
         smithay::wayland::alpha_modifier::AlphaModifierState::new::<Server>(&handle);
+        smithay::wayland::viewporter::ViewporterState::new::<Server>(&handle);
         let (server_socket, client_socket) = UnixStream::pair().unwrap();
         handle
             .insert_client(server_socket, Arc::new(ServerClient::default()))
@@ -139,6 +143,33 @@ impl TestClient {
         surface.commit();
         parent.commit();
         self.sync();
+    }
+
+    /// Another global of the server's, for requests this client has no method for.
+    pub(crate) fn bind<I>(&self) -> I
+    where
+        I: wayland_client::Proxy + 'static,
+        ClientState: Dispatch<I, ()>,
+    {
+        let name = self.client.globals[I::interface().name];
+        self.registry.bind(name, 1, &self.queue.handle(), ())
+    }
+
+    /// The toplevel's surfaces and its buffer, and the queue to make more objects on.
+    pub(crate) fn toplevel(
+        &self,
+    ) -> (
+        &wl_surface::WlSurface,
+        &xdg_surface::XdgSurface,
+        &wl_buffer::WlBuffer,
+        QueueHandle<ClientState>,
+    ) {
+        (
+            self.surface.as_ref().unwrap(),
+            self.xdg.as_ref().unwrap(),
+            self.buffer.as_ref().unwrap(),
+            self.queue.handle(),
+        )
     }
 
     /// Adds a layer surface, not drawn yet.
@@ -233,7 +264,8 @@ impl TestClient {
         self.server.window.as_ref().unwrap().clone()
     }
 
-    fn sync(&mut self) {
+    /// Has the server handle what was asked of it.
+    pub(crate) fn sync(&mut self) {
         self.connection.display().sync(&self.queue.handle(), ());
         self.connection.flush().unwrap();
         self.display.dispatch_clients(&mut self.server).unwrap();
@@ -311,7 +343,7 @@ impl WlrLayerShellHandler for Server {
 smithay::delegate_dispatch2!(Server);
 
 #[derive(Default)]
-struct ClientState {
+pub(crate) struct ClientState {
     globals: HashMap<String, u32>,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
@@ -350,6 +382,7 @@ wayland_client::delegate_noop!(ClientState: ignore wl_surface::WlSurface);
 wayland_client::delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
 wayland_client::delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);
 wayland_client::delegate_noop!(ClientState: ignore wl_callback::WlCallback);
+wayland_client::delegate_noop!(ClientState: ignore wl_region::WlRegion);
 wayland_client::delegate_noop!(ClientState: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
@@ -359,5 +392,7 @@ wayland_client::delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner
 wayland_client::delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
 wayland_client::delegate_noop!(ClientState: ignore ZwlrLayerShellV1);
 wayland_client::delegate_noop!(ClientState: ignore ZwlrLayerSurfaceV1);
+wayland_client::delegate_noop!(ClientState: ignore WpViewporter);
+wayland_client::delegate_noop!(ClientState: ignore WpViewport);
 wayland_client::delegate_noop!(ClientState: ignore WpAlphaModifierV1);
 wayland_client::delegate_noop!(ClientState: ignore WpAlphaModifierSurfaceV1);

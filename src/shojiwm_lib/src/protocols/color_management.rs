@@ -106,7 +106,7 @@ pub struct ColorSurfaceData {
     pending_description: Mutex<Option<ImageDescription>>,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct ColorSurfaceCachedState {
     description: Option<ImageDescription>,
 }
@@ -118,6 +118,10 @@ impl Cacheable for ColorSurfaceCachedState {
 
     fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
         *into = self;
+    }
+
+    fn changes(&self, current: &Self) -> bool {
+        self != current
     }
 }
 

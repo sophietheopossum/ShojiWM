@@ -217,7 +217,7 @@ const COMMON_HELP: &[(&str, &str)] = &[
     ),
     (
         "--perf-option <NAME=on|off>",
-        "Turn one of the running ShojiWM's rendering shortcuts (frame-gate, targeted-redraw, clip-opaque) on or off",
+        "Turn one of the running ShojiWM's rendering shortcuts (frame-gate, targeted-redraw, clip-opaque, commit-gate) on or off",
     ),
     (
         "--perf-options",

@@ -16,26 +16,36 @@ pub enum PerfOption {
     /// A clipped (rounded) window claims its opaque area, so what is under it
     /// is not drawn (`ClippedSurfaceElement::opaque_regions`).
     ClipOpaque,
+    /// A commit that changes nothing drawn asks for its frame callbacks, not
+    /// for a frame (`ShojiWM::schedule_window_callbacks`).
+    CommitGate,
 }
 
 const UNSET: u8 = 0;
 const ON: u8 = 1;
 const OFF: u8 = 2;
 
-static STATES: [AtomicU8; 3] = [
+static STATES: [AtomicU8; 4] = [
+    AtomicU8::new(UNSET),
     AtomicU8::new(UNSET),
     AtomicU8::new(UNSET),
     AtomicU8::new(UNSET),
 ];
 
 impl PerfOption {
-    pub const ALL: [Self; 3] = [Self::FrameGate, Self::TargetedRedraw, Self::ClipOpaque];
+    pub const ALL: [Self; 4] = [
+        Self::FrameGate,
+        Self::TargetedRedraw,
+        Self::ClipOpaque,
+        Self::CommitGate,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::FrameGate => "frame-gate",
             Self::TargetedRedraw => "targeted-redraw",
             Self::ClipOpaque => "clip-opaque",
+            Self::CommitGate => "commit-gate",
         }
     }
 
@@ -45,6 +55,7 @@ impl PerfOption {
             Self::FrameGate => "SHOJI_DISABLE_FRAME_GATE",
             Self::TargetedRedraw => "SHOJI_DISABLE_TARGETED_REDRAW",
             Self::ClipOpaque => "SHOJI_DISABLE_CLIP_OPAQUE",
+            Self::CommitGate => "SHOJI_DISABLE_COMMIT_GATE",
         }
     }
 
