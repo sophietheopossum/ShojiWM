@@ -546,6 +546,13 @@ impl XdgShellHandler for ShojiWM {
         mark_toplevel_metadata_dirty(self, &surface, "xdg-toplevel-title-changed");
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        // Before the window is mapped there is no taskbar entry to update.
+        if let Some(window) = self.window_for_root_surface(surface.wl_surface()).cloned() {
+            self.sync_foreign_toplevel(&window);
+        }
+    }
+
     fn ack_configure(&mut self, surface: WlSurface, configure: Configure) {
         if let Configure::Toplevel(configure) = configure {
             self.acknowledge_xdg_decoration_mode(&surface, configure.state.decoration_mode);

@@ -732,7 +732,7 @@ impl CompositorHandler for ShojiWM {
         if let Some((window, source_damage)) = pending_source_damage {
             self.window_scene_generation = self.window_scene_generation.wrapping_add(1);
             window.on_commit();
-            // Before the snapshot below, which derives the window position from the location.
+            // First: what follows reads where the window is.
             self.keep_client_origin_across_geometry_change(&window);
             // A toplevel is announced on the foreign-toplevel protocols once it has a buffer,
             // not when its role is made: one that never shows anything (started hidden) is no
@@ -748,12 +748,11 @@ impl CompositorHandler for ShojiWM {
                 self.install_foreign_toplevel(&window);
             }
             let extent_changed = committed_extent_changed(&window);
-            // Title / app_id may have changed via xdg_toplevel set_title /
-            // set_app_id between commits. sync_foreign_toplevel short-circuits
-            // when nothing changed so this is cheap.
-            self.sync_foreign_toplevel(&window);
-            let snapshot = self.snapshot_window(&window);
+            // Taskbars need nothing here: title, app_id and parent changes are
+            // sent as they arrive, the rest at the end of each decoration refresh.
+            let window_id = self.window_runtime_id(&window);
             if browser_geometry_debug_enabled()
+                && let snapshot = self.snapshot_window(&window)
                 && matches!(
                     snapshot.app_id.as_deref(),
                     Some("google-chrome") | Some("firefox")
@@ -794,6 +793,7 @@ impl CompositorHandler for ShojiWM {
                 );
             }
             if frame_liveness_debug_enabled() {
+                let snapshot = self.snapshot_window(&window);
                 info!(
                     window_id = %snapshot.id,
                     title = %snapshot.title,
@@ -805,12 +805,12 @@ impl CompositorHandler for ShojiWM {
             let commit_time = std::time::Duration::from(self.clock.now());
             if crate::env_flag!("SHOJI_TRANSFORM_SNAPSHOT_DEBUG") {
                 let previous_commit_time =
-                    previous_transform_snapshot_source_damage_time(&snapshot.id, commit_time);
+                    previous_transform_snapshot_source_damage_time(&window_id, commit_time);
                 let delta_ms = previous_commit_time
                     .and_then(|previous| commit_time.checked_sub(previous))
                     .map(|delta| delta.as_secs_f64() * 1000.0);
                 tracing::info!(
-                    window_id = %snapshot.id,
+                    window_id = %window_id,
                     commit_time = ?commit_time,
                     previous_commit_time = ?previous_commit_time,
                     delta_ms = ?delta_ms,
@@ -825,6 +825,7 @@ impl CompositorHandler for ShojiWM {
                     .get(&window)
                     .and_then(|prev| commit_time.checked_sub(*prev))
                     .map(|d| d.as_secs_f64() * 1000.0);
+                let snapshot = self.snapshot_window(&window);
                 info!(
                     window_id = %snapshot.id,
                     title = ?snapshot.title,
@@ -833,14 +834,16 @@ impl CompositorHandler for ShojiWM {
                     "commit rate debug"
                 );
             }
-            if mpv_frame_debug_enabled() && snapshot.app_id.as_deref() == Some("mpv") {
+            if mpv_frame_debug_enabled()
+                && self.snapshot_window(&window).app_id.as_deref() == Some("mpv")
+            {
                 let delta_ms = self
                     .window_commit_times
                     .get(&window)
                     .and_then(|prev| commit_time.checked_sub(*prev))
                     .map(|d| d.as_secs_f64() * 1000.0);
                 info!(
-                    window_id = %snapshot.id,
+                    window_id = %window_id,
                     surface = ?surface.id(),
                     commit_time_ms = commit_time.as_secs_f64() * 1000.0,
                     delta_ms,
@@ -853,13 +856,13 @@ impl CompositorHandler for ShojiWM {
             }
             self.window_commit_times.insert(window.clone(), commit_time);
             if self.window_allows_render(&window) || self.window_drawn_by_composition(&window) {
-                self.snapshot_dirty_window_ids.insert(snapshot.id.clone());
+                self.snapshot_dirty_window_ids.insert(window_id.clone());
                 self.window_source_damage
                     .extend(
                         source_damage
                             .into_iter()
                             .map(|rect| crate::state::OwnedDamageRect {
-                                owner: snapshot.id.clone(),
+                                owner: window_id.clone(),
                                 rect,
                             }),
                     );
@@ -893,6 +896,7 @@ impl CompositorHandler for ShojiWM {
                 // restore, but they intentionally don't wake rendering or source-damage effects.
                 self.schedule_window_redraw(&window);
             } else if frame_liveness_debug_enabled() {
+                let snapshot = self.snapshot_window(&window);
                 info!(
                     window_id = %snapshot.id,
                     title = %snapshot.title,
