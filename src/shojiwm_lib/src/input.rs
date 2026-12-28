@@ -981,7 +981,7 @@ impl ShojiWM {
 
         window.map_or(crate::ssd::PointerHitTargetSnapshot::None, |window| {
             crate::ssd::PointerHitTargetSnapshot::Window {
-                window_id: self.snapshot_window(&window).id,
+                window_id: self.window_runtime_id(&window),
             }
         })
     }
@@ -2309,7 +2309,7 @@ impl ShojiWM {
                                     },
                                 );
 
-                                let window_id = self.snapshot_window(&window).id;
+                                let window_id = self.window_runtime_id(&window);
                                 let now_ms =
                                     std::time::Duration::from(self.clock.now()).as_millis() as u64;
                                 self.sync_runtime_display_state();
@@ -2933,7 +2933,7 @@ impl ShojiWM {
             let target_window = self
                 .space
                 .elements()
-                .find(|window| self.snapshot_window(window).id == runtime_action.window_id)
+                .find(|window| self.window_runtime_id(window) == runtime_action.window_id)
                 .cloned();
 
             let Some(window) = target_window else {
@@ -3732,7 +3732,7 @@ impl ShojiWM {
             &window,
         )
         .then(|| TrackedDecorationInteractionTarget {
-            window_id: self.snapshot_window(&window).id,
+            window_id: self.window_runtime_id(&window),
             window,
             target,
         })

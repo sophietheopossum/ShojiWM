@@ -131,7 +131,7 @@ impl ResizeSurfaceGrab {
         phase: WindowResizePhaseSnapshot,
         current_pointer: Point<f64, Logical>,
     ) -> bool {
-        let window_id = data.snapshot_window(&self.window).id;
+        let window_id = data.window_runtime_id(&self.window);
         let event = self.runtime_event(data, phase, current_pointer);
         let now_ms = std::time::Duration::from(data.clock.now()).as_millis() as u64;
         data.invoke_window_resize_event(&window_id, &event, now_ms)
@@ -143,7 +143,7 @@ impl ResizeSurfaceGrab {
         phase: WindowResizePhaseSnapshot,
         current_pointer: Point<f64, Logical>,
     ) -> WindowResizeEventSnapshot {
-        let window_id = data.snapshot_window(&self.window).id;
+        let window_id = data.window_runtime_id(&self.window);
         let start_pointer = self.start_data.location;
         let delta = current_pointer - start_pointer;
         let current_rect = resize_rect_for_delta(self.initial_event_rect, self.edges, delta);
@@ -212,7 +212,7 @@ impl PointerGrab<ShojiWM> for ResizeSurfaceGrab {
         self.last_pointer = event.location;
 
         if self.runtime_managed {
-            let window_id = data.snapshot_window(&self.window).id;
+            let window_id = data.window_runtime_id(&self.window);
             let event = self.runtime_event(data, WindowResizePhaseSnapshot::Update, event.location);
             data.queue_grab_motion_dispatch(PendingGrabMotion::WindowResize { window_id, event });
             return;
@@ -304,7 +304,7 @@ impl PointerGrab<ShojiWM> for ResizeSurfaceGrab {
             handle.unset_grab(self, data, event.serial, event.time, true);
 
             if self.runtime_managed {
-                let window_id = data.snapshot_window(&self.window).id;
+                let window_id = data.window_runtime_id(&self.window);
                 let event =
                     self.runtime_event(data, WindowResizePhaseSnapshot::End, self.last_pointer);
                 data.queue_grab_end_dispatch(PendingGrabMotion::WindowResize { window_id, event });

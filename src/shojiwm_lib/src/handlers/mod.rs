@@ -135,7 +135,7 @@ impl SeatHandler for ShojiWM {
                     .space
                     .elements()
                     .find(|window| Self::window_matches_root_surface(window, owner))
-                    .map(|window| self.snapshot_window(window).id);
+                    .map(|window| self.window_runtime_id(window));
                 if let Some(window_id) = window_id {
                     self.runtime_dirty_window_ids.insert(window_id);
                 }

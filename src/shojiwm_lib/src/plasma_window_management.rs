@@ -834,7 +834,7 @@ impl Dispatch<OrgKdePlasmaWindow, PlasmaWindowHandle> for ShojiWM {
             }
             // A Pager drag, or the taskbar's "move to desktop".
             Request::RequestEnterVirtualDesktop { id } => {
-                let window_id = state.snapshot_window(&window).id;
+                let window_id = state.window_runtime_id(&window);
                 state.move_window_to_virtual_desktop(window_id, id);
             }
             // Not supported: new desktops, leaving a desktop (on all

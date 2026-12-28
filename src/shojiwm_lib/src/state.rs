@@ -1430,7 +1430,7 @@ impl ShojiWM {
             .elements()
             .filter(|window| {
                 self.pending_initial_focus_window_ids
-                    .contains(&self.snapshot_window(window).id)
+                    .contains(&self.window_runtime_id(window))
             })
             .max_by_key(|window| window.id())
             .cloned()
@@ -1629,7 +1629,7 @@ impl ShojiWM {
                     let _ = toplevel.send_pending_configure();
                 }
                 debug!(
-                    window_id = %self.snapshot_window(&candidate).id,
+                    window_id = %self.window_runtime_id(&candidate),
                     activated = should_activate,
                     "window xdg activated state changed"
                 );
@@ -1725,7 +1725,7 @@ impl ShojiWM {
             if !self.surface_belongs_to_window(window, focus) {
                 return false;
             }
-            let window_id = self.snapshot_window(window).id;
+            let window_id = self.window_runtime_id(window);
             self.pending_initial_focus_window_ids.contains(&window_id)
                 && !self.windows_ready_for_decoration.contains(&window_id)
         })
@@ -3884,7 +3884,7 @@ impl ShojiWM {
         let live_window_ids = self
             .space
             .elements()
-            .map(|window| self.snapshot_window(window).id)
+            .map(|window| self.window_runtime_id(window))
             .collect::<Vec<_>>();
         self.runtime_node_only_window_ids.clear();
         self.runtime_dirty_window_ids.extend(live_window_ids);

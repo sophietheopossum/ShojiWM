@@ -118,7 +118,7 @@ impl XwmHandler for ShojiWM {
         if let Some(elem) = self.find_x11_window(&window) {
             let decoration = self.window_decorations.get(&elem).cloned();
             // The runtime id, not the decoration entry's: see toplevel_destroyed.
-            let window_id = self.snapshot_window(&elem).id;
+            let window_id = self.window_runtime_id(&elem);
             if let Err(error) = crate::backend::capture_live_snapshot_for_close(self, &elem) {
                 warn!(
                     ?error,

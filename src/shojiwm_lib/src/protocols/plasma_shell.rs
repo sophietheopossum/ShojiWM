@@ -220,7 +220,7 @@ impl ShojiWM {
             // in the surface's data map until a snapshot reads it.
             return;
         };
-        let window_id = self.snapshot_window(&window).id;
+        let window_id = self.window_runtime_id(&window);
         tracing::debug!(
             window_id,
             surface = ?surface.id(),

@@ -1420,7 +1420,7 @@ impl ShojiWM {
                 .window_decorations
                 .get(window)
                 .map(|decoration| decoration.snapshot.id.clone())
-                .unwrap_or_else(|| self.snapshot_window(window).id);
+                .unwrap_or_else(|| self.window_runtime_id(window));
             for (popup, popup_offset) in window_popups {
                 let popup_geometry = popup.geometry();
                 let global = smithay::utils::Point::<i32, smithay::utils::Logical>::from((

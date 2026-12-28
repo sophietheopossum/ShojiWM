@@ -488,7 +488,7 @@ impl ShojiWM {
             window
                 .toplevel()
                 .filter(|toplevel| toplevel.wl_surface() == surface)
-                .map(|_| self.snapshot_window(window).id)
+                .map(|_| self.window_runtime_id(window))
         }) {
             self.runtime_node_only_window_ids.remove(&window_id);
             self.runtime_dirty_window_ids.insert(window_id);

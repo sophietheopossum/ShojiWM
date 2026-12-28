@@ -449,7 +449,7 @@ impl ShojiWM {
         self.space.relocate_element(window, next_location);
         // debug, not info: GTK animates its shadow margin in, one origin per commit.
         debug!(
-            window_id = %self.snapshot_window(window).id,
+            window_id = %self.window_runtime_id(window),
             ?previous_origin,
             ?origin,
             ?location,
@@ -884,7 +884,7 @@ impl CompositorHandler for ShojiWM {
                                 || decoration.visual_transform.scale_y != 1.0)))
                 {
                     self.pending_decoration_damage
-                        .add_window(&snapshot.id, decoration.layout.root.rect);
+                        .add_window(&window_id, decoration.layout.root.rect);
                 }
                 if let Some(top) = window.toplevel() {
                     debug!(surface = ?top.wl_surface().id(), "toplevel commit matched mapped window");

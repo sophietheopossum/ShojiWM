@@ -77,7 +77,7 @@ impl WindowMove {
     /// `queue_grab_end_dispatch`).
     pub fn finish(&self, data: &mut ShojiWM) {
         if self.runtime_managed {
-            let window_id = data.snapshot_window(&self.window).id;
+            let window_id = data.window_runtime_id(&self.window);
             let event = self.runtime_event(data, WindowMovePhaseSnapshot::End, self.last_pointer);
             data.queue_grab_end_dispatch(PendingGrabMotion::WindowMove { window_id, event });
         }
@@ -89,7 +89,7 @@ impl WindowMove {
         phase: WindowMovePhaseSnapshot,
         current_pointer: Point<f64, Logical>,
     ) -> bool {
-        let window_id = data.snapshot_window(&self.window).id;
+        let window_id = data.window_runtime_id(&self.window);
         let event = self.runtime_event(data, phase, current_pointer);
         let now_ms = std::time::Duration::from(data.clock.now()).as_millis() as u64;
         data.invoke_window_move_event(&window_id, &event, now_ms)
@@ -139,7 +139,7 @@ impl WindowMove {
         self.last_pointer = location;
 
         if self.runtime_managed {
-            let window_id = data.snapshot_window(&self.window).id;
+            let window_id = data.window_runtime_id(&self.window);
             let event = self.runtime_event(data, WindowMovePhaseSnapshot::Update, location);
             data.queue_grab_motion_dispatch(PendingGrabMotion::WindowMove { window_id, event });
             return;
@@ -160,7 +160,7 @@ impl WindowMove {
             .unwrap_or(self.initial_window_location);
 
         if old_location != new_location {
-            let window_id = data.snapshot_window(&self.window).id;
+            let window_id = data.window_runtime_id(&self.window);
             let move_delta_x = new_location.x - old_location.x;
             let move_delta_y = new_location.y - old_location.y;
             let (old_source_rect, new_source_rect) =

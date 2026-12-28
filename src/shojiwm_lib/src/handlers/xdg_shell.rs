@@ -223,7 +223,7 @@ impl XdgShellHandler for ShojiWM {
         // on the buffer-less initial commit, before any decoration entry exists. So the id
         // comes from the window itself: a client that exits between that commit and its first
         // buffer has no decoration entry and still has to be reported.
-        let window_id = self.snapshot_window(&window).id;
+        let window_id = self.window_runtime_id(&window);
         // Whether the close became a closing animation. If it did, the runtime's own
         // finalize handshake reports the close; if it did not, nobody else will.
         // The decoration sweep may have started that animation already, for a window dropped
