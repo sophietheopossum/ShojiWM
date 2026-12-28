@@ -1132,8 +1132,6 @@ pub fn init_winit(
                                 output_geo.size.h,
                             ));
                         }
-                        let (_, _lower_layer_elements) =
-                            window_render::layer_elements_for_output(renderer, &output, scale, 1.0);
 
                         let composition_plan =
                             state.output_composition_plan(output.name().as_str());

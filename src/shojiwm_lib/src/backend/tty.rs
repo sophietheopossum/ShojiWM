@@ -6578,8 +6578,6 @@ fn render_surface_frame(
             .cloned()
             .collect::<Vec<_>>();
         timing.closing_snapshot_count = closing_snapshots.len();
-        let (_, _lower_layer_elements) =
-            window_render::layer_elements_for_output(&mut *renderer, &output, scale, 1.0);
 
         {
             timescope::scope!("tty cursor elements");

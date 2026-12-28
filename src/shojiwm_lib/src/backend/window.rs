@@ -488,34 +488,6 @@ pub fn layer_surface_is_mapped(layer_surface: &LayerSurface) -> bool {
         .unwrap_or(false)
 }
 
-pub fn layer_elements_for_output<R>(
-    renderer: &mut R,
-    output: &smithay::output::Output,
-    scale: Scale<f64>,
-    alpha: f32,
-) -> (
-    Vec<WaylandSurfaceRenderElement<R>>,
-    Vec<WaylandSurfaceRenderElement<R>>,
-)
-where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + 'static,
-{
-    let (upper, lower) = layer_surfaces_for_output(output);
-
-    let upper_elements = upper
-        .into_iter()
-        .flat_map(|surface| layer_surface_elements(renderer, output, &surface, scale, alpha))
-        .collect();
-
-    let lower_elements = lower
-        .into_iter()
-        .flat_map(|surface| layer_surface_elements(renderer, output, &surface, scale, alpha))
-        .collect();
-
-    (upper_elements, lower_elements)
-}
-
 pub fn layer_surface_elements<R>(
     renderer: &mut R,
     output: &smithay::output::Output,
