@@ -15358,24 +15358,21 @@ pub fn device_removed(state: &mut ShojiWM, node: DrmNode) {
 /// from those — blanking is real transmitted time, so 3840x2160@60 clocks at
 /// 594 MHz rather than the 497.7 MHz its active pixels imply. Anything
 /// reasoning about link bandwidth has to start here.
-pub fn tty_output_available_mode_clocks(
-    state: &crate::state::ShojiWM,
+pub fn tty_output_available_mode_clocks<'a>(
+    state: &'a crate::state::ShojiWM,
     output_name: &str,
-) -> Option<Vec<(WlMode, u32)>> {
-    for backend in state.tty_backends.values() {
-        for surface in backend.surfaces.values() {
-            if surface.output.name() == output_name {
-                return Some(
-                    surface
-                        .available_modes
-                        .iter()
-                        .map(|mode| (WlMode::from(*mode), mode.clock()))
-                        .collect(),
-                );
-            }
-        }
-    }
-    None
+) -> Option<impl Iterator<Item = (WlMode, u32)> + use<'a>> {
+    let surface = state
+        .tty_backends
+        .values()
+        .flat_map(|backend| backend.surfaces.values())
+        .find(|surface| surface.output.name() == output_name)?;
+    Some(
+        surface
+            .available_modes
+            .iter()
+            .map(|mode| (WlMode::from(*mode), mode.clock())),
+    )
 }
 
 /// Whether the monitor of `output_name` takes a variable refresh rate.

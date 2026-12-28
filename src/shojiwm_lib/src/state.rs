@@ -858,6 +858,73 @@ pub(crate) fn logical_rect_intersects_output(
 #[derive(Debug, Clone, Copy)]
 struct DetectedSubpixel(smithay::output::Subpixel);
 
+/// The size of an output's mode in its transformed orientation, so that
+/// config-side logical-size math (`resolution / scale`) stays correct on
+/// rotated outputs. `availableModes` stay physical.
+fn output_resolution(output: &Output) -> Option<OutputModeSnapshot> {
+    output.current_mode().map(|mode| {
+        let size = output.current_transform().transform_size(mode.size);
+        OutputModeSnapshot {
+            width: size.w,
+            height: size.h,
+            refresh_rate: mode.refresh as f64 / 1000.0,
+            clock_khz: None,
+        }
+    })
+}
+
+fn output_position(output: &Output) -> OutputPositionSnapshot {
+    let location = output.current_location();
+    OutputPositionSnapshot {
+        x: location.x,
+        y: location.y,
+    }
+}
+
+/// The parts of an output's snapshot that come from its colour state.
+#[derive(Default)]
+struct OutputColorSnapshots {
+    hdr_capabilities: Option<crate::ssd::HdrCapabilitiesSnapshot>,
+    hdr: Option<crate::ssd::HdrStateSnapshot>,
+    hdmi: Option<crate::ssd::HdmiLinkSnapshot>,
+}
+
+fn output_color_snapshots(color: Option<&crate::color::OutputColorState>) -> OutputColorSnapshots {
+    let Some(color) = color else {
+        return OutputColorSnapshots::default();
+    };
+    OutputColorSnapshots {
+        hdr_capabilities: color
+            .edid_hdr
+            .map(|edid| crate::ssd::HdrCapabilitiesSnapshot {
+                pq: edid.supports_pq,
+                hlg: edid.supports_hlg,
+                max_luminance: edid.max_luminance,
+                max_frame_average_luminance: edid.max_frame_avg_luminance,
+                min_luminance: edid.min_luminance,
+                max_sdr_luminance: edid.max_sdr_luminance,
+            }),
+        hdr: match color.mode {
+            crate::color::OutputColorMode::Hdr10 {
+                max_display_luminance,
+                min_display_luminance,
+                sdr_white_luminance,
+                ..
+            } => Some(crate::ssd::HdrStateSnapshot {
+                max_luminance: max_display_luminance,
+                min_luminance: min_display_luminance,
+                sdr_luminance: sdr_white_luminance,
+            }),
+            crate::color::OutputColorMode::Sdr => None,
+        },
+        hdmi: color.hdmi_link.map(|link| crate::ssd::HdmiLinkSnapshot {
+            standard: link.standard(),
+            max_tmds_khz: link.max_tmds_khz,
+            max_bandwidth_gbps: link.max_bandwidth_gbps(),
+        }),
+    }
+}
+
 fn detected_subpixel(output: &Output) -> smithay::output::Subpixel {
     let user_data = output.user_data();
     user_data
@@ -3984,45 +4051,7 @@ impl ShojiWM {
             .map(|output| {
                 let name = output.name();
                 let physical = output.physical_properties();
-                // Prefer the DRM-backed list, which still carries each mode's
-                // pixel clock; fall back to the wl_output modes (no clock) for
-                // backends with no DRM behind them.
-                let available_modes =
-                    match crate::backend::tty::tty_output_available_mode_clocks(self, &name) {
-                        Some(modes) => modes
-                            .into_iter()
-                            .map(|(mode, clock_khz)| OutputModeSnapshot {
-                                width: mode.size.w,
-                                height: mode.size.h,
-                                refresh_rate: mode.refresh as f64 / 1000.0,
-                                clock_khz: Some(clock_khz),
-                            })
-                            .collect::<Vec<_>>(),
-                        None => tty_output_available_modes(self, &name)
-                            .unwrap_or_else(|| output.modes())
-                            .into_iter()
-                            .map(|mode| OutputModeSnapshot {
-                                width: mode.size.w,
-                                height: mode.size.h,
-                                refresh_rate: mode.refresh as f64 / 1000.0,
-                                clock_khz: None,
-                            })
-                            .collect::<Vec<_>>(),
-                    };
-                // Report the mode size in the output's transformed orientation
-                // so config-side logical-size math (`resolution / scale`) stays
-                // correct on rotated outputs. `availableModes` stay physical.
-                let transform = output.current_transform();
-                let resolution = output.current_mode().map(|mode| {
-                    let size = transform.transform_size(mode.size);
-                    OutputModeSnapshot {
-                        width: size.w,
-                        height: size.h,
-                        refresh_rate: mode.refresh as f64 / 1000.0,
-                        clock_khz: None,
-                    }
-                });
-                let location = output.current_location();
+                let color = output_color_snapshots(self.output_color.get(&name));
                 (
                     name.clone(),
                     WaylandOutputSnapshot {
@@ -4033,62 +4062,102 @@ impl ShojiWM {
                         serial: Some(physical.serial_number),
                         connector: Some(name.clone()),
                         enabled: self.runtime_output_workspace_enabled(&name),
-                        resolution,
-                        position: OutputPositionSnapshot {
-                            x: location.x,
-                            y: location.y,
-                        },
+                        resolution: output_resolution(&output),
+                        position: output_position(&output),
                         scale: output.current_scale().fractional_scale(),
-                        transform: transform.into(),
-                        available_modes,
+                        transform: output.current_transform().into(),
+                        available_modes: self
+                            .with_output_mode_snapshots(&output, |modes| modes.collect()),
                         subpixel: physical.subpixel.into(),
                         detected_subpixel: detected_subpixel(&output).into(),
-                        hdr_supported: self
-                            .output_color
-                            .get(&name)
-                            .is_some_and(|color| color.edid_hdr.is_some()),
-                        hdr_capabilities: self
-                            .output_color
-                            .get(&name)
-                            .and_then(|color| color.edid_hdr)
-                            .map(|edid| crate::ssd::HdrCapabilitiesSnapshot {
-                                pq: edid.supports_pq,
-                                hlg: edid.supports_hlg,
-                                max_luminance: edid.max_luminance,
-                                max_frame_average_luminance: edid.max_frame_avg_luminance,
-                                min_luminance: edid.min_luminance,
-                                max_sdr_luminance: edid.max_sdr_luminance,
-                            }),
-                        hdr: self
-                            .output_color
-                            .get(&name)
-                            .and_then(|color| match color.mode {
-                                crate::color::OutputColorMode::Hdr10 {
-                                    max_display_luminance,
-                                    min_display_luminance,
-                                    sdr_white_luminance,
-                                    ..
-                                } => Some(crate::ssd::HdrStateSnapshot {
-                                    max_luminance: max_display_luminance,
-                                    min_luminance: min_display_luminance,
-                                    sdr_luminance: sdr_white_luminance,
-                                }),
-                                crate::color::OutputColorMode::Sdr => None,
-                            }),
+                        hdr_supported: color.hdr_capabilities.is_some(),
+                        hdr_capabilities: color.hdr_capabilities,
+                        hdr: color.hdr,
                         vrr_supported: crate::backend::tty::tty_output_vrr_capable(self, &name),
-                        hdmi: self
-                            .output_color
-                            .get(&name)
-                            .and_then(|color| color.hdmi_link)
-                            .map(|link| crate::ssd::HdmiLinkSnapshot {
-                                standard: link.standard(),
-                                max_tmds_khz: link.max_tmds_khz,
-                                max_bandwidth_gbps: link.max_bandwidth_gbps(),
-                            }),
+                        hdmi: color.hdmi,
                     },
                 )
             })
             .collect()
+    }
+
+    /// Whether [`Self::snapshot_outputs`] would give `last` again, without
+    /// building it.
+    pub fn outputs_match(&self, last: &BTreeMap<String, WaylandOutputSnapshot>) -> bool {
+        let outputs = self.runtime_connected_outputs();
+        outputs.len() == last.len()
+            && outputs.iter().all(|output| {
+                last.get(&output.name())
+                    .is_some_and(|last| self.output_matches(output, last))
+            })
+    }
+
+    fn output_matches(&self, output: &Output, last: &WaylandOutputSnapshot) -> bool {
+        // Field by field and without `..`, so that a new one cannot be missed.
+        let WaylandOutputSnapshot {
+            name,
+            description,
+            make,
+            model,
+            serial,
+            connector,
+            enabled,
+            resolution,
+            position,
+            scale,
+            transform,
+            available_modes,
+            subpixel,
+            detected_subpixel: detected,
+            hdr_supported,
+            hdr_capabilities,
+            hdr,
+            vrr_supported,
+            hdmi,
+        } = last;
+        let physical = output.physical_properties();
+        let color = output_color_snapshots(self.output_color.get(name));
+        output.name() == *name
+            && connector.as_ref() == Some(name)
+            && description.as_ref() == Some(&output.description())
+            && make.as_ref() == Some(&physical.make)
+            && model.as_ref() == Some(&physical.model)
+            && serial.as_ref() == Some(&physical.serial_number)
+            && *enabled == self.runtime_output_workspace_enabled(name)
+            && *resolution == output_resolution(output)
+            && *position == output_position(output)
+            && *scale == output.current_scale().fractional_scale()
+            && *transform == output.current_transform().into()
+            && self.with_output_mode_snapshots(output, |modes| {
+                modes.eq(available_modes.iter().copied())
+            })
+            && *subpixel == physical.subpixel.into()
+            && *detected == detected_subpixel(output).into()
+            && *hdr_supported == color.hdr_capabilities.is_some()
+            && *hdr_capabilities == color.hdr_capabilities
+            && *hdr == color.hdr
+            && *vrr_supported == crate::backend::tty::tty_output_vrr_capable(self, name)
+            && *hdmi == color.hdmi
+    }
+
+    /// Prefer the DRM-backed list, which still carries each mode's pixel
+    /// clock; fall back to the wl_output modes (no clock) for backends with no
+    /// DRM behind them.
+    fn with_output_mode_snapshots<T>(
+        &self,
+        output: &Output,
+        f: impl FnOnce(&mut dyn Iterator<Item = OutputModeSnapshot>) -> T,
+    ) -> T {
+        let snapshot = |mode: OutputMode, clock_khz| OutputModeSnapshot {
+            width: mode.size.w,
+            height: mode.size.h,
+            refresh_rate: mode.refresh as f64 / 1000.0,
+            clock_khz,
+        };
+        match crate::backend::tty::tty_output_available_mode_clocks(self, &output.name()) {
+            Some(modes) => f(&mut modes.map(|(mode, clock)| snapshot(mode, Some(clock)))),
+            None => f(&mut output.modes().into_iter().map(|mode| snapshot(mode, None))),
+        }
     }
 
     pub(crate) fn runtime_connected_outputs(&self) -> Vec<Output> {
@@ -4520,10 +4589,17 @@ impl ShojiWM {
     }
 
     pub fn sync_runtime_display_state(&mut self) {
-        let outputs = self.snapshot_outputs();
-        self.config_runtime.sync_display_state(outputs);
-        let input_state = self.runtime_input_device_state().clone();
-        self.config_runtime.sync_input_state(input_state);
+        // This runs before every evaluation, and next to never finds a change.
+        if !self
+            .config_runtime
+            .synced_display_state()
+            .is_some_and(|last| self.outputs_match(last))
+        {
+            let outputs = self.snapshot_outputs();
+            self.config_runtime.sync_display_state(outputs);
+        }
+        self.config_runtime
+            .sync_input_state(&self.runtime_input_devices);
     }
 
     /// A panel backlight changed. HDR10 outputs whose SDR white follows the
@@ -4636,8 +4712,8 @@ impl ShojiWM {
         }
         self.runtime_input_devices.insert(key.clone(), snapshot);
         self.runtime_libinput_devices.insert(key, device);
-        let input_state = self.runtime_input_device_state().clone();
-        self.config_runtime.sync_input_state(input_state);
+        self.config_runtime
+            .sync_input_state(&self.runtime_input_devices);
         self.apply_runtime_input_config_to_devices();
     }
 
@@ -4650,13 +4726,9 @@ impl ShojiWM {
         }
         self.runtime_input_devices.remove(&key);
         self.runtime_libinput_devices.remove(&key);
-        let input_state = self.runtime_input_device_state().clone();
-        self.config_runtime.sync_input_state(input_state);
+        self.config_runtime
+            .sync_input_state(&self.runtime_input_devices);
         self.apply_runtime_input_config_to_devices();
-    }
-
-    pub fn runtime_input_device_state(&self) -> &BTreeMap<String, RuntimeInputDeviceSnapshot> {
-        &self.runtime_input_devices
     }
 
     fn apply_runtime_input_config_to_devices(&mut self) {

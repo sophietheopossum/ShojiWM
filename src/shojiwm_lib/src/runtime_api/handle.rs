@@ -131,6 +131,11 @@ impl RuntimeHandle {
         self.runtime.post(now_ms, event);
     }
 
+    /// The outputs last sent to the config, `None` before the first time.
+    pub fn synced_display_state(&self) -> Option<&BTreeMap<String, WaylandOutputSnapshot>> {
+        self.display_state.as_ref()
+    }
+
     pub fn sync_display_state(&mut self, state: BTreeMap<String, WaylandOutputSnapshot>) {
         if self.display_state.as_ref() == Some(&state) {
             return;
@@ -139,12 +144,12 @@ impl RuntimeHandle {
         self.post(0.0, RuntimeEvent::DisplayState(state));
     }
 
-    pub fn sync_input_state(&mut self, state: BTreeMap<String, RuntimeInputDeviceSnapshot>) {
-        if self.input_state.as_ref() == Some(&state) {
+    pub fn sync_input_state(&mut self, state: &BTreeMap<String, RuntimeInputDeviceSnapshot>) {
+        if self.input_state.as_ref() == Some(state) {
             return;
         }
         self.input_state = Some(state.clone());
-        self.post(0.0, RuntimeEvent::InputState(state));
+        self.post(0.0, RuntimeEvent::InputState(state.clone()));
     }
 
     /// Returns whether the layout differs from the last one sent.
