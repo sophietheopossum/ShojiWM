@@ -193,13 +193,42 @@ fn window_had_presented_surface(
     window: &Window,
     render_element_states: &RenderElementStates,
 ) -> bool {
+    if render_element_states.states.is_empty() {
+        return false;
+    }
     let mut presented = false;
     window.with_surfaces(|surface, _| {
-        if render_element_states.element_was_presented(Id::from_wayland_resource(surface)) {
+        if !presented
+            && render_element_states.element_was_presented(Id::from_wayland_resource(surface))
+        {
             presented = true;
         }
     });
     presented
+}
+
+/// The app id of a Wayland window, which only debug logs want.
+fn window_app_id(window: &Window) -> Option<String> {
+    smithay::wayland::compositor::with_states(window.toplevel()?.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok()?.app_id.clone())
+    })
+}
+
+/// What an output shows, as far as it is the same for every window. Read once
+/// for a walk over all of them; see
+/// [`ShojiWM::window_frame_processing_applies_to_output`].
+struct OutputFrameProcessing<'a> {
+    output: &'a Output,
+    name: String,
+    /// The lock screen is up and draws the windows it selects.
+    locked: bool,
+    /// The surfaces shown through a composition.
+    composited: Option<&'a RenderElementStates>,
+    /// The windows a custom composition draws by id.
+    composition_windows: Option<&'a HashSet<String>>,
 }
 
 fn synthetic_presented_states_for_window(window: &Window) -> RenderElementStates {
@@ -632,46 +661,61 @@ impl ShojiWM {
         }
     }
 
-    fn window_frame_processing_applies_to_output(&self, window: &Window, output: &Output) -> bool {
-        if self.session_lock_active
-            && crate::backend::lock_scene::window_selected(window)
-            && self
-                .session_lock_surface_for_output(output)
-                .as_ref()
-                .is_some_and(crate::backend::lock_scene::locker_ready)
-        {
-            return self.space.outputs_for_element(window).contains(output);
+    fn output_frame_processing<'a>(&'a self, output: &'a Output) -> OutputFrameProcessing<'a> {
+        let name = output.name();
+        OutputFrameProcessing {
+            output,
+            locked: self.session_lock_active
+                && self
+                    .session_lock_surface_for_output(output)
+                    .as_ref()
+                    .is_some_and(crate::backend::lock_scene::locker_ready),
+            composited: self
+                .composition_targets
+                .get(&name)
+                .map(|targets| targets.presented_sources()),
+            composition_windows: self.composition_windows.get(&name),
+            name,
         }
-        if self
-            .composition_targets
-            .get(&output.name())
-            .is_some_and(|targets| {
-                window_had_presented_surface(window, targets.presented_sources())
-            })
+    }
+
+    fn window_frame_processing_applies_to_output(
+        &self,
+        window: &Window,
+        shown: &OutputFrameProcessing<'_>,
+    ) -> bool {
+        let overlaps = || {
+            self.space
+                .outputs_for_element(window)
+                .contains(shown.output)
+        };
+        if shown.locked && crate::backend::lock_scene::window_selected(window) {
+            return overlaps();
+        }
+        if shown
+            .composited
+            .is_some_and(|states| window_had_presented_surface(window, states))
         {
             return true;
         }
+        let Some(decoration) = self.window_decorations.get(window) else {
+            return overlaps();
+        };
         // A custom composition drawing the window by id (into a render
         // texture, say) shows it even while the config hides it.
-        if let Some(ids) = self.composition_windows.get(&output.name())
-            && self
-                .window_decorations
-                .get(window)
-                .is_some_and(|decoration| ids.contains(&decoration.snapshot.id))
+        if shown
+            .composition_windows
+            .is_some_and(|ids| ids.contains(&decoration.snapshot.id))
         {
             return true;
         }
-        if !self.window_allows_render(window) {
+        if !decoration.managed_window_allows_render() {
             return false;
         }
-
-        if let Some(decoration) = self.window_decorations.get(window)
-            && decoration.managed_window.managed
-        {
-            return decoration.managed_window_allows_render_on_output(output.name().as_str());
+        if decoration.managed_window.managed {
+            return decoration.managed_window_allows_render_on_output(&shown.name);
         }
-
-        self.space.outputs_for_element(window).contains(output)
+        overlaps()
     }
 
     fn log_mpv_pending_surface_callbacks(
@@ -685,12 +729,13 @@ impl ShojiWM {
             return;
         }
 
+        let shown = self.output_frame_processing(output);
         self.space.elements().for_each(|window| {
             let Some(decoration) = self.window_decorations.get(window) else {
                 return;
             };
             if decoration.snapshot.app_id.as_deref() != Some("mpv")
-                || !self.window_frame_processing_applies_to_output(window, output)
+                || !self.window_frame_processing_applies_to_output(window, &shown)
             {
                 return;
             }
@@ -768,8 +813,9 @@ impl ShojiWM {
                 Some(output.clone())
             };
 
+        let shown = self.output_frame_processing(output);
         self.space.elements().for_each(|window| {
-            if self.window_frame_processing_applies_to_output(window, output) {
+            if self.window_frame_processing_applies_to_output(window, &shown) {
                 window.send_frame(output, time, throttle, should_send);
             }
         });
@@ -866,8 +912,9 @@ impl ShojiWM {
                 Some(output.clone())
             };
 
+        let shown = self.output_frame_processing(output);
         self.space.elements().for_each(|window| {
-            if self.window_frame_processing_applies_to_output(window, output) {
+            if self.window_frame_processing_applies_to_output(window, &shown) {
                 window.send_frame(output, time, throttle, should_send);
             }
         });
@@ -921,21 +968,14 @@ impl ShojiWM {
 
         let debug_fifo = fifo_debug_enabled();
         let debug_mpv = mpv_frame_debug_enabled();
+        let shown = self.output_frame_processing(output);
         self.space.elements().for_each(|window| {
-            if !self.window_frame_processing_applies_to_output(window, output) {
+            if !self.window_frame_processing_applies_to_output(window, &shown) {
                 return;
             }
 
-            let app_id = window
-                .toplevel()
-                .and_then(|t| {
-                    smithay::wayland::compositor::with_states(t.wl_surface(), |states| {
-                        states
-                            .data_map
-                            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                            .map(|d| d.lock().ok()?.app_id.clone())
-                    })
-                })
+            let app_id = (debug_fifo || debug_mpv)
+                .then(|| window_app_id(window))
                 .flatten();
             let app_id_is_mpv = app_id.as_deref() == Some("mpv");
             window.with_surfaces(|surface, states| {
@@ -1008,8 +1048,9 @@ impl ShojiWM {
     pub fn next_commit_timing_deadline_for_output(&self, output: &Output) -> Option<Duration> {
         let mut next_deadline: Option<Duration> = None;
 
+        let shown = self.output_frame_processing(output);
         self.space.elements().for_each(|window| {
-            if !self.window_frame_processing_applies_to_output(window, output) {
+            if !self.window_frame_processing_applies_to_output(window, &shown) {
                 return;
             }
 
@@ -1089,18 +1130,11 @@ impl ShojiWM {
         let debug_fifo = fifo_debug_enabled();
         let debug_mpv = mpv_frame_debug_enabled();
         let mut hidden_window_holds_barrier = false;
+        let shown = self.output_frame_processing(output);
         self.space.elements().for_each(|window| {
-            if self.window_frame_processing_applies_to_output(window, output) {
-                let app_id = window
-                    .toplevel()
-                    .and_then(|t| {
-                        smithay::wayland::compositor::with_states(t.wl_surface(), |states| {
-                            states
-                                .data_map
-                                .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                                .map(|d| d.lock().ok()?.app_id.clone())
-                        })
-                    })
+            if self.window_frame_processing_applies_to_output(window, &shown) {
+                let app_id = (debug_fifo || debug_mpv)
+                    .then(|| window_app_id(window))
                     .flatten();
                 let app_id_is_mpv = app_id.as_deref() == Some("mpv");
                 window.with_surfaces(|surface, states| {
@@ -1310,9 +1344,10 @@ impl ShojiWM {
     /// Whether some output draws `window`. One that none does never reaches a
     /// repaint that would clear its presentation barriers.
     pub fn window_drawn_on_any_output(&self, window: &Window) -> bool {
-        self.space
-            .outputs()
-            .any(|output| self.window_frame_processing_applies_to_output(window, output))
+        self.space.outputs().any(|output| {
+            let shown = self.output_frame_processing(output);
+            self.window_frame_processing_applies_to_output(window, &shown)
+        })
     }
 
     /// Arms the release of the presentation barriers (wp_fifo_v1,
