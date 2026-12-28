@@ -989,31 +989,22 @@ pub(crate) struct InitialManagedPlacement {
 
 impl ShojiWM {
     fn decoration_layout_scale_for_window(&self, window: &Window) -> f64 {
-        let visible_outputs = self.visible_outputs_for_window(window);
-        let rect = self
-            .window_decorations
-            .get(window)
-            .map(|decoration| decoration.layout.root.rect);
-        self.layout_scale_for_rect_with_visible(rect, visible_outputs.as_deref())
+        let decoration = self.window_decorations.get(window);
+        self.layout_scale_for_rect_with_visible(
+            decoration.map(|decoration| decoration.layout.root.rect),
+            decoration.and_then(|decoration| decoration.managed_window.visible_outputs.as_deref()),
+        )
     }
 
+    /// Decoration text and icons are rasterized at the layout scale itself,
+    /// so their buffers cover exactly the physical pixels the layout gave
+    /// them instead of being drawn at `ceil(scale)` and resampled down.
     fn decoration_raster_scale_for_window(&self, window: &Window) -> f64 {
-        let visible_outputs = self.visible_outputs_for_window(window);
-        let rect = self
-            .window_decorations
-            .get(window)
-            .map(|decoration| decoration.layout.root.rect);
-        self.raster_scale_for_rect_with_visible(rect, visible_outputs.as_deref())
+        self.decoration_layout_scale_for_window(window)
     }
 
     fn decoration_raster_scale_for_rect(&self, rect: LogicalRect) -> f64 {
-        self.raster_scale_for_rect_with_visible(Some(rect), None)
-    }
-
-    fn visible_outputs_for_window(&self, window: &Window) -> Option<Vec<String>> {
-        self.window_decorations
-            .get(window)
-            .and_then(|decoration| decoration.managed_window.visible_outputs.clone())
+        self.layout_scale_for_rect_with_visible(Some(rect), None)
     }
 
     /// Scale selection that honours the window's `visibleOutputs`.
@@ -1048,17 +1039,6 @@ impl ShojiWM {
         self.fold_candidate_scales(rect, visible_outputs, 1.0, f64::max)
     }
 
-    fn raster_scale_for_rect_with_visible(
-        &self,
-        rect: Option<LogicalRect>,
-        visible_outputs: Option<&[String]>,
-    ) -> f64 {
-        // Decoration text and icons are rasterized at the layout scale itself,
-        // so their buffers cover exactly the physical pixels the layout gave
-        // them instead of being drawn at `ceil(scale)` and resampled down.
-        self.layout_scale_for_rect_with_visible(rect, visible_outputs)
-    }
-
     fn fold_candidate_scales<T, F>(
         &self,
         rect: Option<LogicalRect>,
@@ -1074,7 +1054,7 @@ impl ShojiWM {
             .space
             .outputs()
             .filter(|output| match visible_outputs {
-                Some(allowed) => allowed.iter().any(|name| name == &output.name()),
+                Some(allowed) => allowed.contains(&output.name()),
                 None => true,
             })
             .collect();
@@ -3030,10 +3010,8 @@ impl ShojiWM {
                     timescope::scope!("ssd window layout scale");
                     self.decoration_layout_scale_for_window(&window)
                 };
-                let window_raster_scale = {
-                    timescope::scope!("ssd window raster scale");
-                    self.decoration_raster_scale_for_window(&window)
-                };
+                // As `decoration_raster_scale_for_window`.
+                let window_raster_scale = layout_scale;
                 let cached_effective_client_rect = {
                     timescope::scope!("ssd window effective client rect");
                     self.window_decorations
