@@ -3744,25 +3744,30 @@ impl ShojiWM {
         &self,
         pos: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> Vec<TrackedDecorationInteractionTarget> {
-        let pointer_contents = self.pointer_contents_at(pos);
-        if pointer_contents.layer.is_some() {
-            return Vec::new();
-        }
+        // The decoration first: this runs after every refresh, and mostly
+        // nothing under the pointer wants to hear of a hover. What covers it
+        // takes hit tests through every client's surfaces.
         let Some((window, targets)) =
             self.decoration_interaction_targets_under(pos, DecorationInteractionKind::Hover)
         else {
             return Vec::new();
         };
-        if !self.pointer_allows_window_interaction(
-            pointer_contents
-                .surface
-                .as_ref()
-                .map(|(surface, _)| surface),
-            &window,
-        ) {
+        if targets.is_empty() {
             return Vec::new();
         }
-        let window_id = self.snapshot_window(&window).id;
+        let pointer_contents = self.pointer_contents_at(pos);
+        if pointer_contents.layer.is_some()
+            || !self.pointer_allows_window_interaction(
+                pointer_contents
+                    .surface
+                    .as_ref()
+                    .map(|(surface, _)| surface),
+                &window,
+            )
+        {
+            return Vec::new();
+        }
+        let window_id = self.window_runtime_id(&window);
         targets
             .into_iter()
             .map(|target| TrackedDecorationInteractionTarget {

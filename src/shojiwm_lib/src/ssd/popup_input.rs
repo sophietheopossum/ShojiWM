@@ -148,6 +148,14 @@ impl ShojiWM {
     /// Tell popups whose interest changed: the pointer entered or left their
     /// anchor, or the interactive popup itself.
     pub(crate) fn update_popup_interest(&mut self, pos: Point<f64, Logical>) {
+        if self.popup_input.interest.is_empty()
+            && !self
+                .window_decorations
+                .values()
+                .any(|decoration| decoration.has_popup())
+        {
+            return;
+        }
         let mut next = Vec::new();
         if let Some(window) = self.decoration_window_under_pointer(pos)
             && let Some(decoration) = self.window_decorations.get(&window)
