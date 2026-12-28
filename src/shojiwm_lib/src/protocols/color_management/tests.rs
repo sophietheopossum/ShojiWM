@@ -11,7 +11,7 @@ use wayland_client::{
     },
 };
 use wayland_protocols::wp::color_management::v1::client::{
-    wp_color_management_surface_feedback_v1::WpColorManagementSurfaceFeedbackV1,
+    wp_color_management_surface_feedback_v1::{self, WpColorManagementSurfaceFeedbackV1},
     wp_color_management_surface_v1::WpColorManagementSurfaceV1,
     wp_color_manager_v1::{Primaries, RenderIntent, TransferFunction, WpColorManagerV1},
     wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1,
@@ -50,6 +50,7 @@ impl TestClient {
             compositor: CompositorState::new::<Server>(&handle),
             color: ColorManagementState::new::<Server>(&handle),
             surfaces: Vec::new(),
+            preferred: PREFERRED_DESCRIPTION,
         };
         let (server_socket, client_socket) = UnixStream::pair().unwrap();
         client_socket
@@ -152,6 +153,7 @@ struct Server {
     compositor: CompositorState,
     color: ColorManagementState,
     surfaces: Vec<server::wl_surface::WlSurface>,
+    preferred: ImageDescription,
 }
 
 #[derive(Default)]
@@ -182,7 +184,7 @@ impl ColorManagementHandler for Server {
         &mut self,
         _: &server::wl_surface::WlSurface,
     ) -> ImageDescription {
-        PREFERRED_DESCRIPTION
+        self.preferred
     }
     fn defer_image_description_info(
         &mut self,
@@ -199,6 +201,7 @@ crate::delegate_color_management!(Server);
 struct ClientState {
     globals: HashMap<String, u32>,
     ready: usize,
+    preferred_identities: Vec<u32>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for ClientState {
@@ -236,6 +239,21 @@ impl Dispatch<WpImageDescriptionV1, ()> for ClientState {
         }
     }
 }
+impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WpColorManagementSurfaceFeedbackV1,
+        event: wp_color_management_surface_feedback_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_color_management_surface_feedback_v1::Event::PreferredChanged { identity } = event
+        {
+            state.preferred_identities.push(identity);
+        }
+    }
+}
 wayland_client::delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
 wayland_client::delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
 wayland_client::delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);
@@ -243,7 +261,6 @@ wayland_client::delegate_noop!(ClientState: ignore wl_surface::WlSurface);
 wayland_client::delegate_noop!(ClientState: ignore wl_callback::WlCallback);
 wayland_client::delegate_noop!(ClientState: ignore WpColorManagerV1);
 wayland_client::delegate_noop!(ClientState: ignore WpColorManagementSurfaceV1);
-wayland_client::delegate_noop!(ClientState: ignore WpColorManagementSurfaceFeedbackV1);
 wayland_client::delegate_noop!(ClientState: ignore WpImageDescriptionCreatorParamsV1);
 
 #[test]
@@ -449,6 +466,30 @@ fn last_pending_description_replaces_the_previous_description() {
     surface.commit();
     test.sync();
     assert_eq!(test.current(0), Some(ImageDescription::SRGB));
+}
+
+#[test]
+fn feedback_hears_of_each_change_of_the_preferred_description_once() {
+    let mut test = TestClient::new();
+    let surface = test.surface();
+    let _feedback = test
+        .manager
+        .get_surface_feedback(&surface, &test.queue.handle(), ());
+    test.sync();
+    for preferred in [
+        PREFERRED_DESCRIPTION,
+        ImageDescription::SRGB,
+        ImageDescription::SRGB,
+        PREFERRED_DESCRIPTION,
+    ] {
+        test.server.preferred = preferred;
+        super::refresh_preferred_descriptions(&mut test.server);
+        test.sync();
+    }
+    assert_eq!(
+        test.client.preferred_identities,
+        [ImageDescription::SRGB, PREFERRED_DESCRIPTION].map(|it| super::identity_of(&it))
+    );
 }
 
 #[test]

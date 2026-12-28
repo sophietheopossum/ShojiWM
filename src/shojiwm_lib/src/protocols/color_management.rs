@@ -215,9 +215,9 @@ pub struct ColorManagementState {
     /// Live `wp_color_management_output_v1` objects, told when their output's
     /// image description changes.
     outputs: Vec<WpColorManagementOutputV1>,
-    /// Live surface feedback objects, with the identity of the preferred
-    /// description the client was last told about.
-    feedbacks: Vec<(WpColorManagementSurfaceFeedbackV1, u32)>,
+    /// Live surface feedback objects, with the preferred description the
+    /// client was last told about.
+    feedbacks: Vec<(WpColorManagementSurfaceFeedbackV1, ImageDescription)>,
 }
 
 impl ColorManagementState {
@@ -467,13 +467,13 @@ where
             wp_color_manager_v1::Request::GetSurfaceFeedback { id, surface } => {
                 let preferred = surface
                     .is_alive()
-                    .then(|| identity_of(&state.surface_preferred_description(&surface)));
+                    .then(|| state.surface_preferred_description(&surface));
                 let object = data_init.init(id, FeedbackData { surface });
-                if let Some(identity) = preferred {
+                if let Some(description) = preferred {
                     state
                         .color_management_state()
                         .feedbacks
-                        .push((object, identity));
+                        .push((object, description));
                 }
             }
             wp_color_manager_v1::Request::CreateIccCreator { obj } => {
@@ -723,27 +723,31 @@ pub fn refresh_preferred_descriptions<D: ColorManagementHandler>(state: &mut D) 
     if state.color_management_state().feedbacks.is_empty() {
         return;
     }
-    let feedbacks = std::mem::take(&mut state.color_management_state().feedbacks);
-    let mut refreshed = Vec::with_capacity(feedbacks.len());
-    for (object, last_identity) in feedbacks {
+    let mut feedbacks = std::mem::take(&mut state.color_management_state().feedbacks);
+    feedbacks.retain_mut(|(object, last)| {
         let Some(data) = object.data::<FeedbackData>() else {
-            continue;
+            return false;
         };
         if !data.surface.is_alive() {
-            refreshed.push((object, last_identity));
-            continue;
+            return true;
         }
-        let identity = identity_of(&state.surface_preferred_description(&data.surface));
-        if identity != last_identity {
-            object.preferred_changed(identity);
+        // The identity takes formatting the whole description, so it is made
+        // only for one that changed.
+        let description = state.surface_preferred_description(&data.surface);
+        if description != *last {
+            let identity = identity_of(&description);
+            if identity != identity_of(last) {
+                object.preferred_changed(identity);
+            }
+            *last = description;
         }
-        refreshed.push((object, identity));
-    }
+        true
+    });
     // Requests dispatched meanwhile cannot have added any: this runs outside
     // dispatch. Keep any that did anyway.
     let added = std::mem::take(&mut state.color_management_state().feedbacks);
-    refreshed.extend(added);
-    state.color_management_state().feedbacks = refreshed;
+    feedbacks.extend(added);
+    state.color_management_state().feedbacks = feedbacks;
 }
 
 impl<D> Dispatch<WpImageDescriptionCreatorIccV1, (), D> for ColorManagementState
