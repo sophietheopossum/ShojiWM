@@ -932,15 +932,15 @@ pub(crate) fn fullscreen_scanout_window(
     // see `closing_snapshots_on_output`.
     let output_name = output.name();
     // `kind` is the edge-trigger key (stable across frames of one animation);
-    // `detail` carries the numbers and is only printed when the kind changes.
-    let reject = |kind: &'static str, detail: String| {
+    // `detail` carries the numbers and is only made when it can be printed.
+    let reject = |kind: &'static str, detail: &dyn Fn() -> String| {
         note_fullscreen_fast_path_reject(output_name.as_str(), Some((kind, detail)));
         None
     };
     if closing_snapshot_count != 0 {
         return reject(
             "closing-snapshot",
-            format!("closing snapshots on output: {closing_snapshot_count}"),
+            &|| format!("closing snapshots on output: {closing_snapshot_count}"),
         );
     }
     // Topmost window that actually renders on this output. If that is not
@@ -953,7 +953,7 @@ pub(crate) fn fullscreen_scanout_window(
         output_name.as_str(),
         output_geo,
     ) else {
-        return reject("no-window", "no renderable window on output".to_string());
+        return reject("no-window", &|| "no renderable window on output".to_string());
     };
     let describe = |window: &smithay::desktop::Window| {
         window
@@ -981,7 +981,7 @@ pub(crate) fn fullscreen_scanout_window(
     let Some(toplevel) = window.toplevel() else {
         return reject(
             "no-toplevel",
-            format!("topmost window has no xdg toplevel: {}", describe(window)),
+            &|| format!("topmost window has no xdg toplevel: {}", describe(window)),
         );
     };
     let (fullscreen, pending_fullscreen) = {
@@ -1000,10 +1000,12 @@ pub(crate) fn fullscreen_scanout_window(
             } else {
                 "not-fullscreen"
             },
-            format!(
-                "topmost window not committed fullscreen (pending_fullscreen={pending_fullscreen}): {}",
-                describe(window)
-            ),
+            &|| {
+                format!(
+                    "topmost window not committed fullscreen (pending_fullscreen={pending_fullscreen}): {}",
+                    describe(window)
+                )
+            },
         );
     }
     // The committed window must actually cover the output; during the
@@ -1012,7 +1014,7 @@ pub(crate) fn fullscreen_scanout_window(
     let Some(geometry) = space.element_geometry(window) else {
         return reject(
             "no-geometry",
-            format!("fullscreen window has no geometry: {}", describe(window)),
+            &|| format!("fullscreen window has no geometry: {}", describe(window)),
         );
     };
     if geometry.intersection(output_geo) != Some(output_geo) {
@@ -1023,17 +1025,19 @@ pub(crate) fn fullscreen_scanout_window(
         let decoration = window_decorations.get(window);
         return reject(
             "not-covering",
-            format!(
-                "fullscreen window does not cover output: geometry={geometry:?} output={output_geo:?} \
-                 xdg_geometry={:?} bbox={:?} root={:?} client={:?} managed_rect={:?} animation_active={:?} {}",
-                window.geometry(),
-                window.bbox(),
-                decoration.map(|decoration| decoration.layout.root.rect),
-                decoration.map(|decoration| decoration.client_rect),
-                decoration.and_then(|decoration| decoration.managed_window.rect.as_ref()),
-                decoration.map(|decoration| decoration.managed_window_animation_active),
-                describe(window)
-            ),
+            &|| {
+                format!(
+                    "fullscreen window does not cover output: geometry={geometry:?} output={output_geo:?} \
+                     xdg_geometry={:?} bbox={:?} root={:?} client={:?} managed_rect={:?} animation_active={:?} {}",
+                    window.geometry(),
+                    window.bbox(),
+                    decoration.map(|decoration| decoration.layout.root.rect),
+                    decoration.map(|decoration| decoration.client_rect),
+                    decoration.and_then(|decoration| decoration.managed_window.rect.as_ref()),
+                    decoration.map(|decoration| decoration.managed_window_animation_active),
+                    describe(window)
+                )
+            },
         );
     }
     // No animation transform/fade: effect and transform elements cannot ride
@@ -1048,19 +1052,20 @@ pub(crate) fn fullscreen_scanout_window(
     if !is_identity_visual_geometry(visual_state) || visual_state.opacity < 1.0 {
         return reject(
             "animating",
-            format!(
-                "fullscreen window animating: visual={visual_state:?} root={:?} {}",
-                decoration.layout.root.rect,
-                describe(window)
-            ),
+            &|| {
+                format!(
+                    "fullscreen window animating: visual={visual_state:?} root={:?} {}",
+                    decoration.layout.root.rect,
+                    describe(window)
+                )
+            },
         );
     }
     note_fullscreen_fast_path_reject(output_name.as_str(), None);
     Some(window.clone())
 }
 
-/// Per output: the last rejection kind, the last logged detail, and when it
-/// was logged.
+/// Per output: the last rejection kind, its detail, and when that was made.
 type FullscreenRejectEntry = (Option<&'static str>, String, Instant);
 
 fn fullscreen_fast_path_reject_map() -> &'static Mutex<HashMap<String, FullscreenRejectEntry>> {
@@ -1081,27 +1086,32 @@ const FULLSCREEN_REJECT_DETAIL_INTERVAL: Duration = Duration::from_secs(1);
 /// precondition failed, which is what distinguishes "a bar popped over the
 /// game" from "the client committed an undersized buffer" from "the config
 /// left the window on an animation". Enable with `RUST_LOG=shojiwm_lib=debug`.
-fn note_fullscreen_fast_path_reject(output_name: &str, reason: Option<(&'static str, String)>) {
+fn note_fullscreen_fast_path_reject(
+    output_name: &str,
+    reason: Option<(&'static str, &dyn Fn() -> String)>,
+) {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
     let Ok(mut guard) = fullscreen_fast_path_reject_map().lock() else {
         return;
     };
     let now = Instant::now();
-    let kind = reason.as_ref().map(|(kind, _)| *kind);
-    let detail = reason
-        .as_ref()
-        .map(|(_, detail)| detail.as_str())
-        .unwrap_or_default();
-    let (kind_changed, detail_due) = match guard.get(output_name) {
-        Some((previous_kind, previous_detail, logged_at)) => (
-            *previous_kind != kind,
-            previous_detail != detail && logged_at.elapsed() >= FULLSCREEN_REJECT_DETAIL_INTERVAL,
-        ),
-        None => (true, false),
-    };
-    if !kind_changed && !detail_due {
+    let kind = reason.map(|(kind, _)| kind);
+    let previous = guard.get(output_name);
+    let kind_changed = previous.is_none_or(|(previous_kind, ..)| *previous_kind != kind);
+    if !kind_changed
+        && previous.is_some_and(|(.., made_at)| {
+            now.duration_since(*made_at) < FULLSCREEN_REJECT_DETAIL_INTERVAL
+        })
+    {
         return;
     }
-    if let Some(kind) = kind {
+    let detail = reason.map(|(_, detail)| detail()).unwrap_or_default();
+    let detail_changed = previous.is_none_or(|(_, previous_detail, _)| *previous_detail != detail);
+    if let Some(kind) = kind
+        && (kind_changed || detail_changed)
+    {
         tracing::debug!(
             output = %output_name,
             kind,
@@ -1110,7 +1120,54 @@ fn note_fullscreen_fast_path_reject(output_name: &str, reason: Option<(&'static 
             "fullscreen fast path rejected"
         );
     }
-    guard.insert(output_name.to_string(), (kind, detail.to_string(), now));
+    guard.insert(output_name.to_string(), (kind, detail, now));
+}
+
+#[cfg(test)]
+mod fullscreen_reject_tests {
+    use super::{
+        FULLSCREEN_REJECT_DETAIL_INTERVAL, fullscreen_fast_path_reject_map,
+        note_fullscreen_fast_path_reject,
+    };
+
+    const OUTPUT: &str = "fullscreen-reject-test";
+
+    /// Whether the detail of `kind` was made.
+    fn makes_detail(kind: &'static str) -> bool {
+        let made = std::cell::Cell::new(false);
+        let detail = || {
+            made.set(true);
+            "detail".to_string()
+        };
+        note_fullscreen_fast_path_reject(OUTPUT, Some((kind, &detail)));
+        made.get()
+    }
+
+    fn wait_out_the_interval() {
+        let mut map = fullscreen_fast_path_reject_map().lock().unwrap();
+        map.get_mut(OUTPUT).unwrap().2 -= FULLSCREEN_REJECT_DETAIL_INTERVAL;
+    }
+
+    #[test]
+    fn a_rejection_is_described_only_when_it_can_be_logged() {
+        assert!(!makes_detail("animating"), "nobody listens to debug lines");
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(makes_detail("animating"));
+            assert!(!makes_detail("animating"));
+            assert!(makes_detail("not-covering"), "another kind is due at once");
+            for _ in 0..2 {
+                wait_out_the_interval();
+                assert!(makes_detail("not-covering"));
+                assert!(!makes_detail("not-covering"), "once an interval, changed or not");
+            }
+            note_fullscreen_fast_path_reject(OUTPUT, None);
+            assert!(makes_detail("not-covering"), "the fast path was on in between");
+        });
+    }
 }
 
 /// How many close animations are in flight *on this output*.
