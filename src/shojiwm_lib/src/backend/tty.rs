@@ -16761,14 +16761,12 @@ fn tty_window_stack_elements(
                 .map(|geometry| geometry.loc)
                 .unwrap_or(preliminary_physical_location);
             let direct_surface_lookup_started_at = Instant::now();
-            let direct_surface_count = window_render::surface_elements(
+            let has_surface_elements = window_render::has_surface_elements(
                 window,
                 &mut *renderer,
                 physical_location,
                 scale,
-                1.0,
-            )
-            .len();
+            );
             window_timing.direct_surface_lookup_ms =
                 direct_surface_lookup_started_at.elapsed().as_secs_f64() * 1000.0;
             if crate::env_flag!("SHOJI_SOURCE_DAMAGE_DEBUG") {
@@ -16776,7 +16774,7 @@ fn tty_window_stack_elements(
                     .get(window)
                     .map(|d| d.snapshot.title.clone())
                     .unwrap_or_default();
-                let has_backdrop_source_probe = direct_surface_count > 0
+                let has_backdrop_source_probe = has_surface_elements
                     || live_window_snapshots.contains_key(&window_id)
                     || complete_window_snapshots.contains_key(&window_id);
                 let decoration_ready_probe = windows_ready_for_decoration.contains(&window_id);
@@ -16784,19 +16782,18 @@ fn tty_window_stack_elements(
                     output = %output.name(),
                     window_id = %window_id,
                     title = %title,
-                    direct_surface_count,
-                    skipping = direct_surface_count == 0,
+                    skipping = !has_surface_elements,
                     has_backdrop_source = has_backdrop_source_probe,
                     decoration_ready = decoration_ready_probe,
-                    "per-window loop direct_surface_count probe"
+                    "per-window loop surface elements probe"
                 );
             }
-            if direct_surface_count == 0 {
+            if !has_surface_elements {
                 if close_debug {
                     tracing::info!(
                         output = %output.name(),
                         window_id = %window_id,
-                        "close debug: live loop skipping window (direct_surface_count==0)"
+                        "close debug: live loop skipping window (no surface elements)"
                     );
                 }
                 if output_render_debug_enabled() {
@@ -16808,7 +16805,7 @@ fn tty_window_stack_elements(
                         window_id = %window_id,
                         title = ?title,
                         physical_location = ?physical_location,
-                        "output_render_debug: SKIPPED (direct_surface_count==0)"
+                        "output_render_debug: SKIPPED (no surface elements)"
                     );
                 }
                 continue;
@@ -16817,17 +16814,10 @@ fn tty_window_stack_elements(
                 tracing::info!(
                     output = %output.name(),
                     window_id = %window_id,
-                    direct_surface_count,
                     "close debug: live loop rendering window"
                 );
             }
-            let has_backdrop_source = direct_surface_count > 0
-                || live_window_snapshots.contains_key(&window_id)
-                || complete_window_snapshots.contains_key(&window_id);
             let decoration_ready = windows_ready_for_decoration.contains(&window_id);
-            if !has_backdrop_source {
-                continue;
-            }
             let use_full_window_snapshot = requires_full_window_snapshot(visual_state);
             let used_transform_snapshot_last_frame =
                 transform_snapshot_window_ids.contains(&window_id);
@@ -16850,7 +16840,6 @@ fn tty_window_stack_elements(
                     window_id = %window_id,
                     title = ?snapshot.map(|snapshot| snapshot.title.as_str()),
                     app_id = ?snapshot.and_then(|snapshot| snapshot.app_id.as_deref()),
-                    direct_surface_count,
                     use_full_window_snapshot,
                     used_transform_snapshot_last_frame,
                     window_has_snapshot_damage,
@@ -18252,7 +18241,6 @@ fn tty_window_stack_elements(
                     window_id = %window_id,
                     title = ?title,
                     use_full_window_snapshot,
-                    direct_surface_count,
                     client_elements_count = client_elements.len(),
                     physical_location = ?physical_location,
                     output_geo = ?output_geo,
@@ -19092,7 +19080,6 @@ fn tty_window_stack_elements(
                     output = %output.name(),
                     window_id = %window_id,
                     use_full_window_snapshot,
-                    direct_surface_count,
                     direct_surface_lookup_ms = window_timing.direct_surface_lookup_ms,
                     decoration_phase_ms = window_timing.decoration_phase_ms,
                     backdrop_ms = window_timing.backdrop_ms,

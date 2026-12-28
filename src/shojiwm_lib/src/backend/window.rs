@@ -26,7 +26,7 @@ use smithay::{
                 },
             },
             gles::{GlesRenderer, GlesTexture},
-            utils::with_renderer_surface_state,
+            utils::{RendererSurfaceStateUserData, import_surface, with_renderer_surface_state},
         },
     },
     desktop::{
@@ -38,13 +38,14 @@ use smithay::{
     wayland::{
         background_effect::BackgroundEffectSurfaceCachedState,
         compositor::{
-            RectangleKind, RegionAttributes, SurfaceAttributes, TraversalAction, with_states,
-            with_surface_tree_downward,
+            RectangleKind, RegionAttributes, SurfaceAttributes, SurfaceData, TraversalAction,
+            with_states, with_surface_tree_downward,
         },
         dmabuf::get_dmabuf,
         session_lock::LockSurface,
         shell::wlr_layer::Layer as WlrLayer,
         shell::xdg::XdgToplevelSurfaceData,
+        single_pixel_buffer::get_single_pixel_buffer,
     },
 };
 use tracing::{info, warn};
@@ -805,6 +806,48 @@ where
     }
 }
 
+/// Whether [`surface_elements`] has anything for `window`. The root surface answers for nearly
+/// every window; the elements are only built when the root itself draws nothing.
+pub fn has_surface_elements<R>(
+    window: &Window,
+    renderer: &mut R,
+    location: Point<i32, Physical>,
+    scale: Scale<f64>,
+) -> bool
+where
+    R: Renderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let root = match window.underlying_surface() {
+        WindowSurface::Wayland(surface) => Some(surface.wl_surface().clone()),
+        WindowSurface::X11(surface) => surface.wl_surface(),
+    };
+    root.is_some_and(|root| with_states(&root, |states| surface_draws(renderer, states)))
+        || !surface_elements(window, renderer, location, scale, 1.0).is_empty()
+}
+
+/// Whether `WaylandSurfaceRenderElement::from_surface` makes an element of this surface. Like it,
+/// this imports the buffer, so one that cannot be drawn does not count.
+fn surface_draws<R>(renderer: &mut R, states: &SurfaceData) -> bool
+where
+    R: Renderer + ImportAll,
+    R::TextureId: 'static,
+{
+    if import_surface(renderer, states).is_err() {
+        return false;
+    }
+    let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() else {
+        return false;
+    };
+    let data = data.lock().unwrap();
+    data.view().is_some()
+        && data.buffer_size().is_some()
+        && data.buffer().is_some_and(|buffer| {
+            data.texture(renderer.context_id()).is_some()
+                || get_single_pixel_buffer(buffer).is_ok()
+        })
+}
+
 pub fn root_surface_elements<R>(
     window: &Window,
     renderer: &mut R,
@@ -1420,6 +1463,35 @@ mod alpha_modifier_tests {
         let faded = alpha(&client);
         assert_eq!(faded.len(), 1);
         assert!((faded[0] - 0.25).abs() < 1e-6, "{faded:?}");
+    }
+}
+
+#[cfg(test)]
+mod has_surface_elements_tests {
+    use smithay::backend::renderer::test::DummyRenderer;
+
+    use super::{has_surface_elements, surface_elements};
+    use crate::presentation_test_client::TestClient;
+
+    /// The short answer, once it is seen to be the one the element list gives.
+    fn has_elements(client: &TestClient) -> bool {
+        let window = client.window();
+        let location = (0, 0).into();
+        let has = has_surface_elements(&window, &mut DummyRenderer, location, 1.0.into());
+        let elements = surface_elements(&window, &mut DummyRenderer, location, 1.0.into(), 1.0);
+        assert_eq!(has, !elements.is_empty());
+        has
+    }
+
+    #[test]
+    fn only_a_window_with_something_to_draw_has_surface_elements() {
+        let mut client = TestClient::new();
+        assert!(has_elements(&client));
+        client.add_subsurface();
+        assert!(has_elements(&client));
+        // A subsurface is hidden with its parent, whatever buffer it has itself.
+        client.detach_buffer();
+        assert!(!has_elements(&client));
     }
 }
 

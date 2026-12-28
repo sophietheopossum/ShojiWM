@@ -5617,10 +5617,7 @@ fn winit_window_stack_elements(
             let physical_location = client_physical_geometry
                 .map(|geometry| geometry.loc)
                 .unwrap_or(preliminary_physical_location);
-            let direct_surface_count =
-                window_render::surface_elements(window, renderer, physical_location, scale, 1.0)
-                    .len();
-            if direct_surface_count == 0 {
+            if !window_render::has_surface_elements(window, renderer, physical_location, scale) {
                 if primary && let Some(decoration) = state.window_decorations.get(window).cloned() {
                     let now_ms = Duration::from(state.clock.now()).as_millis() as u64;
                     if state
@@ -5632,13 +5629,7 @@ fn winit_window_stack_elements(
                 }
                 continue;
             }
-            let has_backdrop_source = direct_surface_count > 0
-                || state.live_window_snapshots.contains_key(&window_id)
-                || state.complete_window_snapshots.contains_key(&window_id);
             let decoration_ready = state.windows_ready_for_decoration.contains(&window_id);
-            if !has_backdrop_source {
-                continue;
-            }
             let use_full_window_snapshot = requires_full_window_snapshot(visual_state);
             let used_transform_snapshot_last_frame =
                 state.transform_snapshot_window_ids.contains(&window_id);

@@ -21,7 +21,8 @@ use smithay::{
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor,
+        wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::wp::alpha_modifier::v1::client::{
@@ -38,6 +39,7 @@ pub(crate) struct TestClient {
     client: ClientState,
     registry: wl_registry::WlRegistry,
     surface: Option<wl_surface::WlSurface>,
+    buffer: Option<wl_buffer::WlBuffer>,
 }
 
 impl TestClient {
@@ -69,6 +71,7 @@ impl TestClient {
             client: ClientState::default(),
             registry: registry.clone(),
             surface: None,
+            buffer: None,
         };
         test.sync();
         let globals = &test.client.globals;
@@ -96,7 +99,41 @@ impl TestClient {
         test.sync();
         assert_eq!(test.window().bbox().size, (100, 100).into());
         test.surface = Some(surface);
+        test.buffer = Some(buffer);
         test
+    }
+
+    /// Adds a subsurface with a buffer of its own.
+    pub(crate) fn add_subsurface(&mut self) {
+        let qh = self.queue.handle();
+        let globals = &self.client.globals;
+        let compositor = self.registry.bind::<wl_compositor::WlCompositor, _, _>(
+            globals["wl_compositor"],
+            1,
+            &qh,
+            (),
+        );
+        let subcompositor = self.registry.bind::<wl_subcompositor::WlSubcompositor, _, _>(
+            globals["wl_subcompositor"],
+            1,
+            &qh,
+            (),
+        );
+        let surface = compositor.create_surface(&qh, ());
+        let parent = self.surface.as_ref().unwrap();
+        let _subsurface = subcompositor.get_subsurface(&surface, parent, &qh, ());
+        surface.attach(self.buffer.as_ref(), 0, 0);
+        surface.commit();
+        parent.commit();
+        self.sync();
+    }
+
+    /// Takes the toplevel's own buffer away.
+    pub(crate) fn detach_buffer(&mut self) {
+        let surface = self.surface.as_ref().unwrap();
+        surface.attach(None, 0, 0);
+        surface.commit();
+        self.sync();
     }
 
     /// Sets the toplevel's `wp_alpha_modifier_v1` multiplier and commits it.
@@ -213,6 +250,8 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for ClientState {
 }
 wayland_client::delegate_noop!(ClientState: ignore wl_compositor::WlCompositor);
 wayland_client::delegate_noop!(ClientState: ignore wl_surface::WlSurface);
+wayland_client::delegate_noop!(ClientState: ignore wl_subcompositor::WlSubcompositor);
+wayland_client::delegate_noop!(ClientState: ignore wl_subsurface::WlSubsurface);
 wayland_client::delegate_noop!(ClientState: ignore wl_callback::WlCallback);
 wayland_client::delegate_noop!(ClientState: ignore wl_shm::WlShm);
 wayland_client::delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
