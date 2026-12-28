@@ -1469,6 +1469,38 @@ mod has_surface_elements_tests {
 }
 
 #[cfg(test)]
+mod popups_for_surface_tests {
+    use super::PopupManager;
+    use crate::presentation_test_client::TestClient;
+
+    fn popups(client: &TestClient) -> usize {
+        let window = client.window();
+        let root = window.toplevel().unwrap().wl_surface();
+        PopupManager::popups_for_surface(root).count()
+    }
+
+    /// Smithay counts the windows with popups, to answer at once while there are none.
+    #[test]
+    fn an_open_popup_is_found_whatever_else_opens_and_closes() {
+        let (mut one, mut other) = (TestClient::new(), TestClient::new());
+        assert_eq!((popups(&one), popups(&other)), (0, 0));
+        let kept = other.open_popup();
+        for _ in 0..2 {
+            let first = one.open_popup();
+            let second = one.open_popup();
+            assert_eq!((popups(&one), popups(&other)), (2, 1));
+            one.close_popup(second);
+            one.close_popup(first);
+            assert_eq!((popups(&one), popups(&other)), (0, 1));
+        }
+        other.close_popup(kept);
+        assert_eq!(popups(&other), 0);
+        other.open_popup();
+        assert_eq!((popups(&one), popups(&other)), (0, 1));
+    }
+}
+
+#[cfg(test)]
 mod clip_corner_tests {
     use super::*;
     use crate::backend::visual::{PreciseLogicalRect, RectSnapMode};

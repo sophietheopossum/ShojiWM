@@ -6,7 +6,7 @@ use std::{collections::HashMap, fs::File, os::fd::AsFd, os::unix::net::UnixStrea
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
-    desktop::{LayerSurface, Window},
+    desktop::{LayerSurface, PopupKind, PopupManager, Window},
     reexports::rustix::fs::{MemfdFlags, memfd_create},
     utils::Serial,
     wayland::{
@@ -29,7 +29,9 @@ use wayland_client::{
 use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
 };
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
@@ -44,6 +46,7 @@ pub(crate) struct TestClient {
     client: ClientState,
     registry: wl_registry::WlRegistry,
     surface: Option<wl_surface::WlSurface>,
+    xdg: Option<xdg_surface::XdgSurface>,
     buffer: Option<wl_buffer::WlBuffer>,
 }
 
@@ -60,6 +63,7 @@ impl TestClient {
             shm: ShmState::new::<Server>(&handle, []),
             window: None,
             layers: Vec::new(),
+            popups: PopupManager::default(),
         };
         smithay::wayland::alpha_modifier::AlphaModifierState::new::<Server>(&handle);
         let (server_socket, client_socket) = UnixStream::pair().unwrap();
@@ -78,6 +82,7 @@ impl TestClient {
             client: ClientState::default(),
             registry: registry.clone(),
             surface: None,
+            xdg: None,
             buffer: None,
         };
         test.sync();
@@ -106,6 +111,7 @@ impl TestClient {
         test.sync();
         assert_eq!(test.window().bbox().size, (100, 100).into());
         test.surface = Some(surface);
+        test.xdg = Some(xdg);
         test.buffer = Some(buffer);
         test
     }
@@ -151,6 +157,35 @@ impl TestClient {
         let layer = zwlr_layer_shell_v1::Layer::Top;
         shell.get_layer_surface(&surface, None, layer, "test".into(), &qh, ());
         self.sync();
+    }
+
+    /// Opens a popup on the toplevel.
+    pub(crate) fn open_popup(&mut self) -> xdg_popup::XdgPopup {
+        let qh = self.queue.handle();
+        let globals = &self.client.globals;
+        let compositor = self.registry.bind::<wl_compositor::WlCompositor, _, _>(
+            globals["wl_compositor"],
+            1,
+            &qh,
+            (),
+        );
+        let shell =
+            self.registry.bind::<xdg_wm_base::XdgWmBase, _, _>(globals["xdg_wm_base"], 1, &qh, ());
+        let positioner = shell.create_positioner(&qh, ());
+        positioner.set_size(10, 10);
+        positioner.set_anchor_rect(0, 0, 1, 1);
+        let surface = compositor.create_surface(&qh, ());
+        let xdg = shell.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(self.xdg.as_ref(), &positioner, &qh, ());
+        surface.commit();
+        self.sync();
+        popup
+    }
+
+    pub(crate) fn close_popup(&mut self, popup: xdg_popup::XdgPopup) {
+        popup.destroy();
+        self.sync();
+        self.server.popups.cleanup();
     }
 
     pub(crate) fn layers(&self) -> &[LayerSurface] {
@@ -215,6 +250,7 @@ struct Server {
     shm: ShmState,
     window: Option<Window>,
     layers: Vec<LayerSurface>,
+    popups: PopupManager,
 }
 
 #[derive(Default)]
@@ -230,6 +266,7 @@ impl CompositorHandler for Server {
     }
     fn commit(&mut self, surface: &server::wl_surface::WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.popups.commit(surface);
         if let Some(window) = &self.window {
             window.on_commit();
         }
@@ -251,7 +288,9 @@ impl XdgShellHandler for Server {
         surface.send_configure();
         self.window = Some(Window::new_wayland_window(surface));
     }
-    fn new_popup(&mut self, _: PopupSurface, _: PositionerState) {}
+    fn new_popup(&mut self, popup: PopupSurface, _: PositionerState) {
+        self.popups.track_popup(PopupKind::Xdg(popup)).unwrap();
+    }
     fn grab(&mut self, _: PopupSurface, _: server::wl_seat::WlSeat, _: Serial) {}
     fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
 }
@@ -316,6 +355,8 @@ wayland_client::delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(ClientState: ignore xdg_wm_base::XdgWmBase);
 wayland_client::delegate_noop!(ClientState: ignore xdg_toplevel::XdgToplevel);
+wayland_client::delegate_noop!(ClientState: ignore xdg_positioner::XdgPositioner);
+wayland_client::delegate_noop!(ClientState: ignore xdg_popup::XdgPopup);
 wayland_client::delegate_noop!(ClientState: ignore ZwlrLayerShellV1);
 wayland_client::delegate_noop!(ClientState: ignore ZwlrLayerSurfaceV1);
 wayland_client::delegate_noop!(ClientState: ignore WpAlphaModifierV1);
