@@ -2236,7 +2236,7 @@ impl ShojiWM {
             .collect::<Vec<_>>();
         let mut active_any = false;
 
-        for window_id in window_ids {
+        for window_id in window_ids.iter().cloned() {
             let Some(channels) = self.managed_window_animations.get(&window_id) else {
                 continue;
             };
@@ -2474,8 +2474,8 @@ impl ShojiWM {
             }
         }
 
+        self.schedule_animated_windows_redraw(&window_ids, active_any);
         if active_any {
-            self.schedule_redraw();
             self.request_tty_maintenance("managed-window-animation-active");
         }
 
@@ -5340,7 +5340,7 @@ impl ShojiWM {
                         ),
                     );
                     self.window_scene_generation = self.window_scene_generation.wrapping_add(1);
-                    self.schedule_redraw();
+                    self.schedule_window_redraw(&window);
                 }
             }
 
@@ -5699,7 +5699,8 @@ impl ShojiWM {
                 self.snapshot_dirty_window_ids.insert(window_id);
             }
             self.window_scene_generation = self.window_scene_generation.wrapping_add(1);
-            self.schedule_redraw();
+            // Where it is now, and where it was in the last frame.
+            self.schedule_window_redraw(&window);
             moved_any = true;
         }
 

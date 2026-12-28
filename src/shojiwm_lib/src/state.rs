@@ -3237,6 +3237,32 @@ impl ShojiWM {
         (!outputs.is_empty()).then_some(outputs)
     }
 
+    /// Redraw the outputs that draw the windows `ids` after a step of their animation. The frame
+    /// being prepared draws that step, but while an animation is `running` its output needs one
+    /// more for the next. Every output for a window that is closing, which no output lists.
+    pub(crate) fn schedule_animated_windows_redraw(&mut self, ids: &[String], running: bool) {
+        let mut outputs = std::collections::HashSet::new();
+        for id in ids {
+            let mut windows = self.window_decorations.iter();
+            let window = windows
+                .find_map(|(window, decoration)| (decoration.snapshot.id == *id).then_some(window));
+            let Some(window) = window else {
+                return self.schedule_redraw();
+            };
+            // None yet for one that comes in from outside: the outputs of the others step it too.
+            outputs.extend(self.window_redraw_outputs(window).unwrap_or_default());
+        }
+        if outputs.is_empty() || !crate::perf_options::PerfOption::TargetedRedraw.enabled() {
+            self.schedule_redraw();
+        } else if running {
+            for output in outputs {
+                self.schedule_output_redraw(&output);
+            }
+        } else {
+            self.schedule_change_redraw(outputs.into_iter().collect());
+        }
+    }
+
     /// The outputs that draw the windows `ids` names (`window_redraw_outputs`);
     /// `None` when one of them is not a known window (a closing one, say).
     fn windows_redraw_outputs<'a>(
@@ -3302,7 +3328,8 @@ impl ShojiWM {
             && !self.runtime_process_supervision_enabled
         {
             self.request_tty_maintenance("managed-window-animation-tick");
-            self.schedule_redraw();
+            let animated: Vec<_> = self.managed_window_animations.keys().cloned().collect();
+            self.schedule_animated_windows_redraw(&animated, true);
             return self.runtime_frame_sync_interval_ms();
         }
 
