@@ -68,7 +68,7 @@ pub use window_model::{
     WindowMinimizeRequestEventSnapshot, WindowMoveEventSnapshot, WindowMovePhaseSnapshot,
     WindowMoveSourceSnapshot, WindowPositionSnapshot, WindowResizeEdgesSnapshot,
     WindowResizeEventSnapshot, WindowResizePhaseSnapshot, WindowResizePointSnapshot,
-    WindowResizeSourceSnapshot, WindowStateRequestSourceSnapshot, WindowStates,
+    WindowResizeSourceSnapshot, WindowSnapshotKey, WindowStateRequestSourceSnapshot, WindowStates,
     WindowTransform, layer_runtime_id, popup_runtime_id,
 };
 

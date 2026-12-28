@@ -39,7 +39,7 @@ use super::{
     DecorationHandlerInvocation, DecorationHitTestResult, DecorationNode, DecorationTree,
     LogicalPoint, LogicalRect, StaticDecorationEvaluator, WaylandLayerSnapshot,
     WaylandPopupSnapshot, WaylandWindowAction, WaylandWindowSnapshot, WindowEffectConfig,
-    WindowPositionSnapshot, WindowTransform, reapply_tree_preserving_layout,
+    WindowPositionSnapshot, WindowSnapshotKey, WindowTransform, reapply_tree_preserving_layout,
     window_model::{
         ManagedWindowAnimationEasingSnapshot, ManagedWindowAnimationMode,
         ManagedWindowAnimationSnapshot, ManagedWindowPointAnimationSnapshot,
@@ -2876,6 +2876,7 @@ impl ShojiWM {
             removed_windows_started_at.elapsed().as_secs_f64() * 1000.0;
 
         let windows_pass_started_at = Instant::now();
+        let active_window_surface = self.activated_window_surface();
         {
             timescope::scope!("ssd windows pass");
             for window in windows {
@@ -2884,11 +2885,7 @@ impl ShojiWM {
                     timescope::scope!("ssd window primary output");
                     self.primary_output_name_for_window(&window)
                 };
-                let snapshot = {
-                    timescope::scope!("ssd window snapshot");
-                    self.snapshot_window(&window)
-                };
-                let snapshot_id = snapshot.id.clone();
+                let snapshot_id = self.window_runtime_id(&window);
                 let window_was_runtime_dirty = {
                     timescope::scope!("ssd window dirty lookup");
                     self.runtime_dirty_window_ids.contains(&snapshot_id)
@@ -2911,6 +2908,7 @@ impl ShojiWM {
                             cached.static_visual_transform.opacity,
                         )
                     });
+                    let snapshot = self.snapshot_window(&window);
                     info!(
                         window_id = %snapshot_id,
                         title = %snapshot.title,
@@ -2939,7 +2937,7 @@ impl ShojiWM {
                     {
                         info!(
                             window_id = %snapshot_id,
-                            title = %snapshot.title,
+                            title = %self.snapshot_window(&window).title,
                             primary_output = ?primary_output_name,
                             target_output = ?target_output_name,
                             "runtime dirty debug: refresh candidate skipped"
@@ -2947,9 +2945,11 @@ impl ShojiWM {
                     }
                     continue;
                 }
-                if let Some(primary_output_name) = primary_output_name {
+                if let Some(primary_output_name) = &primary_output_name
+                    && self.window_primary_output_names.get(&window) != Some(primary_output_name)
+                {
                     self.window_primary_output_names
-                        .insert(window.clone(), primary_output_name);
+                        .insert(window.clone(), primary_output_name.clone());
                 }
                 let (client_rect, client_rect_source) = {
                     timescope::scope!("ssd window client rect");
@@ -2968,7 +2968,7 @@ impl ShojiWM {
                                     if runtime_dirty_debug_enabled() || minimize_debug {
                                         info!(
                                             window_id = %snapshot_id,
-                                            title = %snapshot.title,
+                                            title = %self.snapshot_window(&window).title,
                                             cached_client_rect = ?rect,
                                             window_was_runtime_dirty,
                                             force_runtime_reevaluate,
@@ -2981,7 +2981,7 @@ impl ShojiWM {
                                     if runtime_dirty_debug_enabled() || minimize_debug {
                                         info!(
                                             window_id = %snapshot_id,
-                                            title = %snapshot.title,
+                                            title = %self.snapshot_window(&window).title,
                                             window_was_runtime_dirty,
                                             force_runtime_reevaluate,
                                             force_output_animation_reevaluate,
@@ -2994,7 +2994,7 @@ impl ShojiWM {
                                 if runtime_dirty_debug_enabled() || minimize_debug {
                                     info!(
                                         window_id = %snapshot_id,
-                                        title = %snapshot.title,
+                                        title = %self.snapshot_window(&window).title,
                                         window_was_runtime_dirty,
                                         force_runtime_reevaluate,
                                         force_output_animation_reevaluate,
@@ -3035,8 +3035,8 @@ impl ShojiWM {
                             // A rect-driven window's result does not read the
                             // fallback either, so it holds after a move too.
                             if !cached.client_rect_potentially_stale
-                                && (cached.snapshot.position == snapshot.position
-                                    || managed_client_rect_ignores_fallback(&cached.managed_window))
+                                && (managed_client_rect_ignores_fallback(&cached.managed_window)
+                                    || cached.snapshot.position == self.window_position(&window))
                             {
                                 return Ok(cached.client_rect);
                             }
@@ -3074,19 +3074,23 @@ impl ShojiWM {
                 };
                 let (runtime_state_changed, snapshot_changed) = {
                     timescope::scope!("ssd window snapshot diff");
-                    let runtime_state_changed = self
-                        .window_decorations
+                    self.window_decorations
                         .get(&window)
-                        .map(|cached| {
-                            window_snapshot_requires_runtime_refresh(&cached.snapshot, &snapshot)
+                        .map_or((false, true), |cached| {
+                            let previous = cached.snapshot.key();
+                            self.with_window_snapshot_key(
+                                &window,
+                                &snapshot_id,
+                                primary_output_name.as_deref(),
+                                active_window_surface.as_ref(),
+                                |next| {
+                                    (
+                                        window_snapshot_requires_runtime_refresh(&previous, next),
+                                        window_snapshot_requires_rebuild(&previous, next),
+                                    )
+                                },
+                            )
                         })
-                        .unwrap_or(false);
-                    let snapshot_changed = self
-                        .window_decorations
-                        .get(&window)
-                        .map(|cached| window_snapshot_requires_rebuild(&cached.snapshot, &snapshot))
-                        .unwrap_or(true);
-                    (runtime_state_changed, snapshot_changed)
                 };
 
                 // Not `force_output_animation_reevaluate`: a runtime animation steps
@@ -3105,7 +3109,7 @@ impl ShojiWM {
                 {
                     info!(
                         window_id = %snapshot_id,
-                        title = %snapshot.title,
+                        title = %self.snapshot_window(&window).title,
                         client_rect_source,
                         had_cached_decoration,
                         snapshot_changed,
@@ -3116,8 +3120,14 @@ impl ShojiWM {
                         "runtime dirty debug: refresh branch decision"
                     );
                 }
+                // The window's whole snapshot is built only by the branches
+                // that evaluate or keep it: a quiet frame needs none.
                 if !had_cached_decoration || snapshot_changed {
                     let started_at = Instant::now();
+                    let snapshot = {
+                        timescope::scope!("ssd window snapshot");
+                        self.snapshot_window(&window)
+                    };
                     let previous_root = self.window_decorations.get(&window).map(|cached| {
                         transformed_root_rect(cached.layout.root.rect, cached.visual_transform)
                     });
@@ -3354,7 +3364,20 @@ impl ShojiWM {
                     self.schedule_redraw();
                     self.runtime_scheduler_enabled = evaluation.next_poll_in_ms.is_some();
                     animation_active_for_target |= evaluation.next_poll_in_ms == Some(0);
-                } else if let Some(cached) = self.window_decorations.get_mut(&window) {
+                } else if runtime_dirty
+                    || force_async_asset_refresh
+                    || self
+                        .window_decorations
+                        .get(&window)
+                        .is_some_and(|cached| cached.client_rect != cached_effective_client_rect)
+                {
+                    let snapshot = {
+                        timescope::scope!("ssd window snapshot");
+                        self.snapshot_window(&window)
+                    };
+                    let Some(cached) = self.window_decorations.get_mut(&window) else {
+                        continue;
+                    };
                     if cached.client_rect != cached_effective_client_rect
                         && !runtime_dirty
                         && !force_async_asset_refresh
@@ -8353,25 +8376,22 @@ fn format_rect(rect: LogicalRect) -> String {
 }
 
 fn window_snapshot_requires_rebuild(
-    previous: &WaylandWindowSnapshot,
-    next: &WaylandWindowSnapshot,
+    previous: &WindowSnapshotKey<'_>,
+    next: &WindowSnapshotKey<'_>,
 ) -> bool {
     previous.id != next.id
         || previous.title != next.title
         || previous.app_id != next.app_id
-        || previous.is_floating != next.is_floating
-        || previous.is_maximized != next.is_maximized
-        || previous.is_fullscreen != next.is_fullscreen
+        || previous.states.is_maximized != next.states.is_maximized
+        || previous.states.is_fullscreen != next.states.is_fullscreen
         || previous.is_xwayland != next.is_xwayland
-        || previous.icon != next.icon
 }
 
 fn window_snapshot_requires_runtime_refresh(
-    previous: &WaylandWindowSnapshot,
-    next: &WaylandWindowSnapshot,
+    previous: &WindowSnapshotKey<'_>,
+    next: &WindowSnapshotKey<'_>,
 ) -> bool {
-    previous.is_focused != next.is_focused
-        || previous.interaction != next.interaction
+    previous.states.is_focused != next.states.is_focused
         // The runtime steps the window's animations and polls on this output's frames;
         // a stale value (the first snapshot is taken before the window is mapped, with no
         // output) would leave them on wall-clock timer ticks.

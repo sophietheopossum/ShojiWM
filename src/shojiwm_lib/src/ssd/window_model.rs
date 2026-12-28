@@ -943,7 +943,92 @@ pub struct WindowStates {
     pub is_fullscreen: bool,
 }
 
+/// The part of a window's snapshot that decides whether its decoration has to
+/// be evaluated again. Borrowed, since the decoration pass compares it for
+/// every window of every frame, and mostly nothing changed. `is_floating` and
+/// `interaction` are left out: every snapshot has the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSnapshotKey<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    /// Also decides the icon.
+    pub app_id: Option<&'a str>,
+    pub is_xwayland: bool,
+    pub states: WindowStates,
+    pub output_name: Option<&'a str>,
+    pub foreign_toplevel_id: Option<&'a str>,
+}
+
+impl WaylandWindowSnapshot {
+    pub fn key(&self) -> WindowSnapshotKey<'_> {
+        WindowSnapshotKey {
+            id: &self.id,
+            title: &self.title,
+            app_id: self.app_id.as_deref(),
+            is_xwayland: self.is_xwayland,
+            states: WindowStates {
+                is_focused: self.is_focused,
+                is_maximized: self.is_maximized,
+                is_fullscreen: self.is_fullscreen,
+            },
+            output_name: self.output_name.as_deref(),
+            foreign_toplevel_id: self.foreign_toplevel_id.as_deref(),
+        }
+    }
+}
+
 impl ShojiWM {
+    /// Calls `f` with the key [`Self::snapshot_window`] would give the window
+    /// now, without building the snapshot. The window's surface is locked
+    /// meanwhile. The caller has the first two at hand: `id` is
+    /// [`Self::window_runtime_id`], `output_name` is
+    /// [`Self::primary_output_name_for_window`]. For `active` see
+    /// [`Self::window_states`].
+    pub fn with_window_snapshot_key<T>(
+        &self,
+        window: &Window,
+        id: &str,
+        output_name: Option<&str>,
+        active: Option<&WlSurface>,
+        f: impl FnOnce(&WindowSnapshotKey<'_>) -> T,
+    ) -> T {
+        let foreign_toplevel_id = foreign_toplevel_id(window);
+        let key = WindowSnapshotKey {
+            id,
+            title: "",
+            app_id: None,
+            is_xwayland: false,
+            states: self.window_states(window, active),
+            output_name,
+            foreign_toplevel_id: foreign_toplevel_id.as_deref(),
+        };
+        if let Some(toplevel) = window.toplevel() {
+            return with_states(toplevel.wl_surface(), |states| {
+                let role = states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .expect("xdg toplevel surface should have role data")
+                    .lock()
+                    .expect("xdg toplevel role mutex poisoned");
+                f(&WindowSnapshotKey {
+                    title: role.title.as_deref().unwrap_or_default(),
+                    app_id: role.app_id.as_deref(),
+                    ..key
+                })
+            });
+        }
+        let Some(x11) = window.x11_surface() else {
+            return f(&key);
+        };
+        let (title, class) = (x11.title(), x11.class());
+        f(&WindowSnapshotKey {
+            title: &title,
+            app_id: (!class.is_empty()).then_some(class.as_str()),
+            is_xwayland: true,
+            ..key
+        })
+    }
+
     /// The states of [`Self::snapshot_window`], without building the snapshot.
     /// `active` is [`Self::activated_window_surface`], which looks at every
     /// layer: a caller with many windows asks for it once.
@@ -965,6 +1050,25 @@ impl ShojiWM {
                 .is_some_and(|surface| Self::window_matches_root_surface(window, surface)),
             is_maximized,
             is_fullscreen,
+        }
+    }
+
+    /// The `position` of [`Self::snapshot_window`], without building the
+    /// snapshot.
+    pub fn window_position(&self, window: &Window) -> WindowPositionSnapshot {
+        let Some(loc) = self.space.element_location(window) else {
+            return WindowPositionSnapshot::default();
+        };
+        let geometry = window.geometry();
+        let (mut width, mut height) = (geometry.size.w, geometry.size.h);
+        if window.x11_surface().is_some() {
+            (width, height) = (width.max(1), height.max(1));
+        }
+        WindowPositionSnapshot {
+            x: (loc.x + geometry.loc.x) as f64,
+            y: (loc.y + geometry.loc.y) as f64,
+            width: width as f64,
+            height: height as f64,
         }
     }
 
@@ -1031,19 +1135,7 @@ impl ShojiWM {
             is_maximized,
             is_fullscreen,
         } = self.window_states(window, self.activated_window_surface().as_ref());
-        let position = self
-            .space
-            .element_location(window)
-            .map(|loc| {
-                let geometry = window.geometry();
-                WindowPositionSnapshot {
-                    x: (loc.x + geometry.loc.x) as f64,
-                    y: (loc.y + geometry.loc.y) as f64,
-                    width: geometry.size.w as f64,
-                    height: geometry.size.h as f64,
-                }
-            })
-            .unwrap_or_default();
+        let position = self.window_position(window);
 
         let runtime_id = self.window_runtime_id(window);
         let rect = self
@@ -1137,19 +1229,7 @@ impl ShojiWM {
             is_fullscreen,
         } = self.window_states(window, self.activated_window_surface().as_ref());
 
-        let position = self
-            .space
-            .element_location(window)
-            .map(|loc| {
-                let geometry = window.geometry();
-                WindowPositionSnapshot {
-                    x: (loc.x + geometry.loc.x) as f64,
-                    y: (loc.y + geometry.loc.y) as f64,
-                    width: geometry.size.w.max(1) as f64,
-                    height: geometry.size.h.max(1) as f64,
-                }
-            })
-            .unwrap_or_default();
+        let position = self.window_position(window);
 
         let runtime_id = self.window_runtime_id(window);
         let rect = self
