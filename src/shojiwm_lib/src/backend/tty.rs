@@ -121,6 +121,9 @@ fn output_render_debug_enabled() -> bool {
     crate::env_switch!("SHOJI_OUTPUT_RENDER_DEBUG")
 }
 
+// Smithay builds without `renderer_pixman` too, but then composites every cursor that is scaled.
+const _: Option<smithay::backend::renderer::pixman::PixmanRenderer> = None;
+
 /// An output with `directScanout: false` composites every frame: no client buffer goes onto
 /// the primary or an overlay plane. The cursor plane stays. A tearing window still gets an
 /// async flip, of the composited buffer.
