@@ -161,6 +161,78 @@ fn native_snapshots_keep_native_output_selection_until_used_by_a_composition() {
     );
 }
 
+/// What the clients are told is the same whether every kept snapshot is recorded or only the
+/// drawn ones.
+#[test]
+fn only_drawn_snapshots_are_recorded_and_none_of_them_is_missed() {
+    let both = |first: &Id, second: &Id| RenderElementStates {
+        states: HashMap::from([
+            (first.clone(), rendered(100)),
+            (second.clone(), rendered(100)),
+        ]),
+    };
+    // Each window is drawn into its own snapshot: on the output; in a render texture; in the
+    // snapshot of another window; in a closing window's, which is recorded nowhere; and nowhere.
+    let names = ["direct", "in-texture", "in-snapshot", "closing", "kept"];
+    let windows = names.map(|_| (Id::new(), Id::new()));
+    let [direct, in_texture, in_snapshot, closing, kept] = &windows;
+    let (texture, plain) = (Id::new(), Id::new());
+    let snapshots = [
+        (&direct.0, states(&direct.1, rendered(100))),
+        (&in_texture.0, both(&in_texture.1, &in_snapshot.0)),
+        (&in_snapshot.0, states(&in_snapshot.1, rendered(100))),
+        (&kept.0, states(&kept.1, rendered(100))),
+    ];
+    let mut output = both(&direct.0, &texture);
+    output.states.extend(both(&closing.0, &plain).states);
+    let textures = || CompositionPresentation {
+        content: HashMap::from([(texture.clone(), (100, states(&in_texture.0, rendered(100))))]),
+        snapshots: HashSet::new(),
+    };
+    let mut all = textures();
+    for (id, inner) in &snapshots {
+        all.snapshots.insert((*id).clone());
+        all.content.insert((*id).clone(), (100, inner.clone()));
+    }
+
+    // Whatever order the maps give them in.
+    for turn in 0..snapshots.len() {
+        for reverse in [false, true] {
+            let mut order: Vec<_> = snapshots.iter().map(|(id, inner)| (*id, 100, inner)).collect();
+            order.rotate_left(turn);
+            if reverse {
+                order.reverse();
+            }
+            let mut presentation = textures();
+            presentation.add_drawn(&output, order);
+            for (name, (snapshot, client)) in names.iter().zip(&windows) {
+                let drawn = !["closing", "kept"].contains(name);
+                assert_eq!(presentation.content.contains_key(snapshot), drawn, "{name}");
+                for told in [
+                    presentation.source_states(&output),
+                    all.source_states(&output),
+                ] {
+                    assert_eq!(told.element_was_presented(client.clone()), drawn, "{name}");
+                }
+                let told = presentation.presented_states(&output);
+                let wanted = all.presented_states(&output);
+                assert_eq!(
+                    told.element_was_presented(client.clone()),
+                    wanted.element_was_presented(client.clone()),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    // A desktop at rest draws none and records none.
+    let mut presentation = CompositionPresentation::default();
+    let resting = states(&plain, rendered(100));
+    let order = snapshots.iter().map(|(id, inner)| (*id, 100, inner));
+    presentation.add_drawn(&resting, order.collect());
+    assert!(presentation.content.is_empty() && presentation.snapshots.is_empty());
+}
+
 struct GpuScene {
     renderer: GlesRenderer,
     source: Id,
@@ -289,9 +361,6 @@ fn composition_gpu_preserves_live_source_visibility_across_cached_and_hidden_fra
         let mut built = Builder::new(plan, "test")
             .build(scene, targets, &ctx)
             .unwrap();
-        if let Some(snapshot) = &scene.snapshot {
-            built.presentation.add_snapshot(snapshot);
-        }
         let mut framebuffer = scene.renderer.bind(buffer).unwrap();
         let result = tracker
             .render_output(
@@ -302,6 +371,9 @@ fn composition_gpu_preserves_live_source_visibility_across_cached_and_hidden_fra
                 [0.0; 4],
             )
             .unwrap();
+        built
+            .presentation
+            .add_drawn_snapshots(&result.states, scene.snapshot.iter());
         (
             built.presentation.presented_states(&result.states),
             result.damage.is_some(),

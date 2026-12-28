@@ -6868,13 +6868,7 @@ fn render_surface_frame(
         state
             .output_drawn_windows
             .insert(output.name(), windows_top_to_bottom);
-        let mut built = built?;
-        for snapshot in live_window_snapshots
-            .values()
-            .chain(complete_window_snapshots.values())
-        {
-            built.presentation.add_snapshot(snapshot);
-        }
+        let built = built?;
         let frame_had_transform_snapshot_damage = stats.frame_had_transform_snapshot_damage;
         let frame_transform_snapshot_window_count = stats.frame_transform_snapshot_window_count;
         let frame_snapshot_damage_window_count = stats.frame_snapshot_damage_window_count;
@@ -6888,7 +6882,7 @@ fn render_surface_frame(
         timing.max_window_elapsed_ms = stats.max_window_elapsed_ms;
         timing.max_window_id = stats.max_window_id;
         let scene_elements = built.elements;
-        let composition_presentation = built.presentation;
+        let mut composition_presentation = built.presentation;
         let mut overlay_below_layers = built.below_layers;
         let fullscreen_overlay_visible = fullscreen_window.is_some()
             && (built.covers_fullscreen || crate::backend::overlay::has_output(&output.name()));
@@ -7859,22 +7853,22 @@ fn render_surface_frame(
                 states
             })
         };
-        let composition_states = if state.session_lock_active {
+        let (composition_states, source_states) = if state.session_lock_active {
             Default::default()
         } else {
-            composition_presentation.presented_states(
-                effective_render_states_storage
-                    .as_ref()
-                    .unwrap_or(&result.states),
-            )
-        };
-        let source_states = if state.session_lock_active {
-            Default::default()
-        } else {
-            composition_presentation.source_states(
-                effective_render_states_storage
-                    .as_ref()
-                    .unwrap_or(&result.states),
+            let output_states = effective_render_states_storage
+                .as_ref()
+                .unwrap_or(&result.states);
+            composition_presentation.add_drawn_snapshots(
+                output_states,
+                state
+                    .live_window_snapshots
+                    .values()
+                    .chain(state.complete_window_snapshots.values()),
+            );
+            (
+                composition_presentation.presented_states(output_states),
+                composition_presentation.source_states(output_states),
             )
         };
         if !source_states.states.is_empty() {

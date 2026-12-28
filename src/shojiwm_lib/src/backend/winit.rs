@@ -1220,7 +1220,7 @@ pub fn init_winit(
                         } else {
                             state.composition_windows.insert(output.name(), composition_windows);
                         }
-                        let mut built = built.unwrap_or_else(|error| {
+                        let built = built.unwrap_or_else(|error| {
                             warn!(?error, "failed to build the winit scene");
                             crate::backend::composition::BuiltScene {
                                 elements: Vec::new(),
@@ -1229,15 +1229,8 @@ pub fn init_winit(
                                 presentation: Default::default(),
                             }
                         });
-                        for snapshot in state
-                            .live_window_snapshots
-                            .values()
-                            .chain(state.complete_window_snapshots.values())
-                        {
-                            built.presentation.add_snapshot(snapshot);
-                        }
                         let scene_elements = built.elements;
-                        let composition_presentation = built.presentation;
+                        let mut composition_presentation = built.presentation;
                         let overlay_below_layers = built.below_layers;
 
                         let mut content_elements: Vec<WinitRenderElements> = Vec::new();
@@ -1480,6 +1473,13 @@ pub fn init_winit(
                                 let composition_states = if state.session_lock_active {
                                     Default::default()
                                 } else {
+                                    composition_presentation.add_drawn_snapshots(
+                                        output_states,
+                                        state
+                                            .live_window_snapshots
+                                            .values()
+                                            .chain(state.complete_window_snapshots.values()),
+                                    );
                                     composition_presentation.presented_states(output_states)
                                 };
                                 let mut effective_render_states = output_states.clone();

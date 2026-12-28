@@ -983,16 +983,43 @@ impl CompositionPresentation {
         self.expand(output, true)
     }
 
-    pub fn add_snapshot(&mut self, snapshot: &super::snapshot::LiveWindowSnapshot) {
-        let size = snapshot.texture.size();
-        self.snapshots.insert(snapshot.id.clone());
-        self.content.insert(
-            snapshot.id.clone(),
-            (
-                size.w as usize * size.h as usize,
-                snapshot.render_states.clone(),
-            ),
-        );
+    /// Records those of the kept window `snapshots` that `output` shows.
+    pub fn add_drawn_snapshots<'a>(
+        &mut self,
+        output: &RenderElementStates,
+        snapshots: impl Iterator<Item = &'a super::snapshot::LiveWindowSnapshot>,
+    ) {
+        let snapshots = snapshots.map(|snapshot| {
+            let size = snapshot.texture.size();
+            let area = size.w as usize * size.h as usize;
+            (&snapshot.id, area, &snapshot.render_states)
+        });
+        self.add_drawn(output, snapshots.collect());
+    }
+
+    /// A snapshot is drawn as an element of the output, or inside anything recorded: a render
+    /// texture, or another snapshot that is drawn. Adding one can so bring in the next. A client
+    /// drawn through one that is missing here would get no frame callbacks.
+    pub(super) fn add_drawn(
+        &mut self,
+        output: &RenderElementStates,
+        mut kept: Vec<(&Id, usize, &RenderElementStates)>,
+    ) {
+        loop {
+            let left = kept.len();
+            kept.retain(|&(id, area, states)| {
+                let holds = |drawn: &RenderElementStates| drawn.states.contains_key(id);
+                let drawn = holds(output) || self.content.values().any(|(_, inner)| holds(inner));
+                if drawn {
+                    self.snapshots.insert(id.clone());
+                    self.content.insert(id.clone(), (area, states.clone()));
+                }
+                !drawn
+            });
+            if kept.len() == left {
+                return;
+            }
+        }
     }
 
     fn expand(&self, output: &RenderElementStates, include_snapshots: bool) -> RenderElementStates {
