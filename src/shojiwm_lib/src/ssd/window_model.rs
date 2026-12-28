@@ -1506,21 +1506,38 @@ fn runtime_id_for_window(window: &Window) -> String {
     format!("0x{:x}", window.id())
 }
 
+/// A layer's or popup's runtime id, kept with it: every frame asks for it several
+/// times, and a layer that outlives its client still goes by the same one.
+struct KeptRuntimeId(String);
+
 pub fn layer_runtime_id(layer: &LayerSurface) -> String {
-    let surface = layer.wl_surface();
-    let protocol_id = surface.id().protocol_id();
-    let client_id = surface
-        .client()
-        .map(|client| format!("{:?}", client.id()))
-        .unwrap_or_else(|| "unknown-client".to_string());
-    format!("{client_id}:{protocol_id}")
+    let kept = layer
+        .user_data()
+        .get_or_insert_threadsafe(|| KeptRuntimeId(client_surface_id(layer.wl_surface())));
+    kept.0.clone()
 }
 
 /// Stable runtime id for an xdg_popup surface (same client:protocol scheme as
 /// windows and layers, so it is unique among all runtime ids).
-pub fn popup_runtime_id(
-    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-) -> String {
+///
+/// Takes the surface's user-data lock: not to be called from inside a surface
+/// tree traversal.
+pub fn popup_runtime_id(surface: &WlSurface) -> String {
+    let kept = with_states(surface, |states| {
+        let kept = states.data_map.get::<KeptRuntimeId>();
+        kept.map(|kept| kept.0.clone())
+    });
+    kept.unwrap_or_else(|| {
+        let id = client_surface_id(surface);
+        with_states(surface, |states| {
+            let kept = || KeptRuntimeId(id.clone());
+            states.data_map.insert_if_missing_threadsafe(kept)
+        });
+        id
+    })
+}
+
+fn client_surface_id(surface: &WlSurface) -> String {
     let protocol_id = surface.id().protocol_id();
     let client_id = surface
         .client()
@@ -1583,6 +1600,31 @@ pub(crate) fn window_content_type(surface: &WlSurface) -> Option<WindowContentTy
 #[cfg(test)]
 mod tests {
     use super::{PointerHitTargetSnapshot, WaylandWindowAction, WaylandWindowSnapshot};
+
+    #[test]
+    fn a_layer_or_popup_keeps_its_id_when_its_client_is_gone() {
+        use super::{client_surface_id, layer_runtime_id, popup_runtime_id};
+
+        let mut client = crate::presentation_test_client::TestClient::new();
+        client.add_layer();
+        client.add_layer();
+        let layers = client.layers().to_vec();
+        let popup = client.window().toplevel().unwrap().wl_surface().clone();
+        let ids = || [
+            layer_runtime_id(&layers[0]),
+            layer_runtime_id(&layers[1]),
+            popup_runtime_id(&popup),
+        ];
+        let first = ids();
+        assert_eq!(first[0], client_surface_id(layers[0].wl_surface()));
+        assert_eq!(first[1], client_surface_id(layers[1].wl_surface()));
+        assert_eq!(first[2], client_surface_id(&popup));
+        assert!(first[0] != first[1] && first[0] != first[2] && first[1] != first[2]);
+        assert_eq!(ids(), first);
+        client.kill();
+        assert!(client_surface_id(&popup).starts_with("unknown-client"));
+        assert_eq!(ids(), first);
+    }
 
     #[test]
     fn foreign_toplevel_id_is_sent_once_known() {

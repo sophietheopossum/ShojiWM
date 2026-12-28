@@ -487,10 +487,7 @@ pub fn retain_shared_effect_pipeline_caches_for_live_popups(
 /// is no longer live.
 ///
 /// [`purge_backdrop_cache_for_layer`] is driven by `layer_destroyed` and output
-/// removal, neither of which fires for every departure — on an abrupt client
-/// exit `wl_surface().client()` is already `None`, so `layer_runtime_id` degrades
-/// to `unknown-client:<id>` and cannot match the keys written while the client
-/// was alive. Sweeping against the live set needs no event to fire, so it also
+/// removal. Sweeping against the live set needs no event to fire, so it also
 /// covers a close the compositor missed. Mirrors
 /// `retain_effect_texture_cache_for_live_ids`, which cannot be reused here: it
 /// tests `{id}@` as a key *prefix*, while these keys carry the id between

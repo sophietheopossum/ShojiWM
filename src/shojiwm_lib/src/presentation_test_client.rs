@@ -6,12 +6,13 @@ use std::{collections::HashMap, fs::File, os::fd::AsFd, os::unix::net::UnixStrea
 
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
-    desktop::Window,
+    desktop::{LayerSurface, Window},
     reexports::rustix::fs::{MemfdFlags, memfd_create},
     utils::Serial,
     wayland::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
+        shell::wlr_layer::{self, WlrLayerShellHandler, WlrLayerShellState},
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
         },
@@ -29,7 +30,11 @@ use wayland_protocols::wp::alpha_modifier::v1::client::{
     wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-use wayland_server::{Client, Display, backend::ClientData, protocol as server};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+};
+use wayland_server::{Client, Display, Resource, backend::ClientData, protocol as server};
 
 pub(crate) struct TestClient {
     display: Display<Server>,
@@ -51,8 +56,10 @@ impl TestClient {
         let server = Server {
             compositor: CompositorState::new::<Server>(&handle),
             shell: XdgShellState::new::<Server>(&handle),
+            layer_shell: WlrLayerShellState::new::<Server>(&handle),
             shm: ShmState::new::<Server>(&handle, []),
             window: None,
+            layers: Vec::new(),
         };
         smithay::wayland::alpha_modifier::AlphaModifierState::new::<Server>(&handle);
         let (server_socket, client_socket) = UnixStream::pair().unwrap();
@@ -128,6 +135,41 @@ impl TestClient {
         self.sync();
     }
 
+    /// Adds a layer surface, not drawn yet.
+    pub(crate) fn add_layer(&mut self) {
+        let qh = self.queue.handle();
+        let globals = &self.client.globals;
+        let compositor = self.registry.bind::<wl_compositor::WlCompositor, _, _>(
+            globals["wl_compositor"],
+            1,
+            &qh,
+            (),
+        );
+        let shell =
+            self.registry.bind::<ZwlrLayerShellV1, _, _>(globals["zwlr_layer_shell_v1"], 1, &qh, ());
+        let surface = compositor.create_surface(&qh, ());
+        let layer = zwlr_layer_shell_v1::Layer::Top;
+        shell.get_layer_surface(&surface, None, layer, "test".into(), &qh, ());
+        self.sync();
+    }
+
+    pub(crate) fn layers(&self) -> &[LayerSurface] {
+        &self.server.layers
+    }
+
+    /// Ends the client from the server's side. Nothing can be asked of it after this.
+    pub(crate) fn kill(&self) {
+        let window = self.window();
+        let client = window.toplevel().unwrap().wl_surface().client().unwrap();
+        let error = wayland_server::backend::protocol::ProtocolError {
+            code: 0,
+            object_id: 1,
+            object_interface: "wl_display".into(),
+            message: "end of the test".into(),
+        };
+        client.kill(&self.display.handle(), error);
+    }
+
     /// Takes the toplevel's own buffer away.
     pub(crate) fn detach_buffer(&mut self) {
         let surface = self.surface.as_ref().unwrap();
@@ -169,8 +211,10 @@ impl TestClient {
 struct Server {
     compositor: CompositorState,
     shell: XdgShellState,
+    layer_shell: WlrLayerShellState,
     shm: ShmState,
     window: Option<Window>,
+    layers: Vec<LayerSurface>,
 }
 
 #[derive(Default)]
@@ -210,6 +254,20 @@ impl XdgShellHandler for Server {
     fn new_popup(&mut self, _: PopupSurface, _: PositionerState) {}
     fn grab(&mut self, _: PopupSurface, _: server::wl_seat::WlSeat, _: Serial) {}
     fn reposition_request(&mut self, _: PopupSurface, _: PositionerState, _: u32) {}
+}
+impl WlrLayerShellHandler for Server {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell
+    }
+    fn new_layer_surface(
+        &mut self,
+        surface: wlr_layer::LayerSurface,
+        _: Option<server::wl_output::WlOutput>,
+        _: wlr_layer::Layer,
+        namespace: String,
+    ) {
+        self.layers.push(LayerSurface::new(surface, namespace));
+    }
 }
 smithay::delegate_dispatch2!(Server);
 
@@ -258,5 +316,7 @@ wayland_client::delegate_noop!(ClientState: ignore wl_shm_pool::WlShmPool);
 wayland_client::delegate_noop!(ClientState: ignore wl_buffer::WlBuffer);
 wayland_client::delegate_noop!(ClientState: ignore xdg_wm_base::XdgWmBase);
 wayland_client::delegate_noop!(ClientState: ignore xdg_toplevel::XdgToplevel);
+wayland_client::delegate_noop!(ClientState: ignore ZwlrLayerShellV1);
+wayland_client::delegate_noop!(ClientState: ignore ZwlrLayerSurfaceV1);
 wayland_client::delegate_noop!(ClientState: ignore WpAlphaModifierV1);
 wayland_client::delegate_noop!(ClientState: ignore WpAlphaModifierSurfaceV1);
