@@ -5770,15 +5770,12 @@ impl ShojiWM {
     where
         I: IntoIterator<Item = &'a Window>,
     {
-        let mut indexed = windows.into_iter().enumerate().collect::<Vec<_>>();
-        indexed.sort_by(|(left_index, left), (right_index, right)| {
-            let left_z = self.managed_window_z_index(left);
-            let right_z = self.managed_window_z_index(right);
-            right_z
-                .cmp(&left_z)
-                .then_with(|| right_index.cmp(left_index))
-        });
-        indexed.into_iter().map(|(_, window)| window).collect()
+        // Read once per window: each is a hash lookup.
+        top_to_bottom(
+            windows
+                .into_iter()
+                .map(|window| (self.managed_window_z_index(window), window)),
+        )
     }
 
     fn window_intersects_output(&self, window: &Window, output: &Output) -> bool {
@@ -6629,6 +6626,39 @@ fn process_command_for_pid(pid: i32) -> Option<String> {
     fs::read_to_string(format!("/proc/{pid}/comm"))
         .ok()
         .map(|value| value.trim().to_owned())
+}
+
+/// Reverses `windows`, given bottom to top with their z-indices: the highest
+/// z-index first, and of equal ones the one on top.
+fn top_to_bottom<T>(windows: impl IntoIterator<Item = (i32, T)>) -> Vec<T> {
+    let mut windows = windows.into_iter().collect::<Vec<_>>();
+    windows.reverse();
+    // Stable, so windows of one z-index stay reversed.
+    windows.sort_by_key(|(z_index, _)| std::cmp::Reverse(*z_index));
+    windows.into_iter().map(|(_, window)| window).collect()
+}
+
+#[cfg(test)]
+mod top_to_bottom_tests {
+    use super::top_to_bottom;
+
+    #[test]
+    fn windows_of_one_z_index_keep_the_space_order() {
+        // Bottom to top, as `Space::elements` gives them.
+        let windows = [(0, 'a'), (5, 'b'), (0, 'c'), (-1, 'd'), (5, 'e'), (0, 'f')];
+        assert_eq!(top_to_bottom(windows), ['e', 'b', 'f', 'c', 'a', 'd']);
+        assert!(top_to_bottom::<char>([]).is_empty());
+
+        // More than a small sort handles in one piece.
+        let many = (0..100).map(|index| (index * 7 % 5, index));
+        let sorted = top_to_bottom(many.clone());
+        let mut expected = many.collect::<Vec<_>>();
+        expected.sort_by(|left, right| right.cmp(left));
+        assert_eq!(
+            sorted,
+            expected.iter().map(|(_, index)| *index).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[cfg(test)]
