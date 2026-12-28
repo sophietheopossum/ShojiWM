@@ -204,6 +204,12 @@ impl XdgShellHandler for ShojiWM {
         surface.send_repositioned(token);
     }
 
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        // It need not unmap the popup first, and no commit of the parent tells that it is gone.
+        self.request_tty_maintenance("xdg-popup-destroyed");
+        self.schedule_redraw();
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
         self.toplevel_drag_toplevel_destroyed(surface.xdg_toplevel());

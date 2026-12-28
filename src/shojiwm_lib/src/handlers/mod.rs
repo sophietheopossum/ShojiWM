@@ -1007,6 +1007,7 @@ impl InputMethodHandler for ShojiWM {
         if let Some(parent) = surface.get_parent().map(|parent| parent.surface.clone()) {
             let _ =
                 smithay::desktop::PopupManager::dismiss_popup(&parent, &PopupKind::from(surface));
+            self.schedule_redraw();
         }
     }
 
