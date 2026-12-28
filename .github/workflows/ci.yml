@@ -95,6 +95,9 @@ jobs:
 
   nix:
     name: Nix evaluation
+    # The Nix package takes smithay from git, so it cannot be evaluated in a fork
+    # that builds against ../smithay.
+    if: github.repository == 'bea4dev/ShojiWM'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
