@@ -19,7 +19,7 @@ use smithay::{
     },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
-        xwm::{Reorder, XwmId},
+        xwm::{Reorder, WmWindowProperty, XwmId},
     },
 };
 use tracing::{error, trace, warn};
@@ -185,17 +185,21 @@ impl XwmHandler for ShojiWM {
         self.schedule_redraw();
     }
 
-    fn property_notify(
-        &mut self,
-        _xwm: XwmId,
-        window: X11Surface,
-        _property: smithay::xwayland::xwm::WmWindowProperty,
-    ) {
+    fn property_notify(&mut self, _xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
         // Title/class changes arrive as X11 property updates. Re-read and
         // push to ext-foreign-toplevel-list-v1 clients; sync is cheap when
         // nothing changed.
         if let Some(elem) = self.find_x11_window(&window) {
             self.sync_foreign_toplevel(&elem);
+            // The decoration shows them too, and nothing else may be drawing its output.
+            if matches!(property, WmWindowProperty::Title | WmWindowProperty::Class)
+                && self.window_decorations.get(&elem).is_some_and(|cached| {
+                    cached.snapshot.title != window.title()
+                        || cached.snapshot.app_id.as_deref().unwrap_or_default() != window.class()
+                })
+            {
+                self.schedule_window_redraw(&elem);
+            }
         }
     }
 

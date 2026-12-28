@@ -2832,6 +2832,16 @@ enum TtyRedrawState {
     WaitingForEstimatedVBlank { queued: bool, generation: u64 },
 }
 
+/// How long an output that is not to be drawn may go without a decoration refresh.
+fn skipped_refresh_watchdog(redraw_state: TtyRedrawState) -> Duration {
+    match redraw_state {
+        // No flip to get stuck on: what changes an idle output also queues it. Only a change
+        // that forgot to waits for this, while another output's frames keep the loop awake.
+        TtyRedrawState::Idle => Duration::from_secs(1),
+        _ => Duration::from_millis(100),
+    }
+}
+
 #[derive(Default)]
 struct TtyAnimationTimingMetrics {
     closing_snapshot_count: usize,
@@ -3545,6 +3555,32 @@ mod vblank_grid_tests {
             flip_timestamp(DrmEventTime::Monotonic(us(1_000_000.0))),
             Some(us(1_000_000.0))
         );
+    }
+}
+
+#[cfg(test)]
+mod skipped_refresh_watchdog_tests {
+    use super::{TtyRedrawState, skipped_refresh_watchdog};
+    use std::time::Duration;
+
+    /// Only an output that waits for nothing may go longer without a refresh.
+    #[test]
+    fn an_output_with_a_flip_in_flight_is_refreshed_within_a_tenth_of_a_second() {
+        for waiting in [
+            TtyRedrawState::WaitingForVBlank {
+                redraw_needed: false,
+            },
+            TtyRedrawState::WaitingForEstimatedVBlank {
+                queued: false,
+                generation: 0,
+            },
+        ] {
+            assert_eq!(
+                skipped_refresh_watchdog(waiting),
+                Duration::from_millis(100)
+            );
+        }
+        assert!(skipped_refresh_watchdog(TtyRedrawState::Idle) > Duration::from_millis(100));
     }
 }
 
@@ -6126,7 +6162,6 @@ fn render_surface_frame(
     // Watchdog: if this output somehow has not been refreshed for a while (a lost vblank, a
     // flip that never completes), let the refresh through so window evaluation and configures
     // cannot stall behind a stuck flip.
-    const SKIPPED_REFRESH_WATCHDOG: Duration = Duration::from_millis(100);
     let (redraw_state_at_entry, refresh_overdue) = state
         .tty_backends
         .get(&node)
@@ -6134,9 +6169,9 @@ fn render_surface_frame(
         .map(|surface| {
             (
                 surface.redraw_state,
-                surface
-                    .last_decoration_refresh_at
-                    .is_none_or(|at| at.elapsed() >= SKIPPED_REFRESH_WATCHDOG),
+                surface.last_decoration_refresh_at.is_none_or(|at| {
+                    at.elapsed() >= skipped_refresh_watchdog(surface.redraw_state)
+                }),
             )
         })
         .unwrap_or((TtyRedrawState::Idle, true));
