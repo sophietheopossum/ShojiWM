@@ -10616,7 +10616,6 @@ fn backdrop_shader_elements_for_window(
     window_index: usize,
     window: &smithay::desktop::Window,
     alpha: f32,
-    has_backdrop_source: bool,
     apply_visual_transform: bool,
     prefer_framebuffer_backdrops: bool,
 ) -> Vec<(
@@ -10624,17 +10623,10 @@ fn backdrop_shader_elements_for_window(
     crate::backend::shader_effect::StableBackdropTextureElement,
     bool,
 )> {
-    if !has_backdrop_source {
-        let Some(decoration) = window_decorations.get(window) else {
-            return Vec::new();
-        };
-        if !decoration.shader_buffers.iter().any(|cached| {
-            cached.shader.is_texture_backed()
-                && (!prefer_framebuffer_backdrops || !cached.shader.supports_framebuffer_backdrop())
-        }) {
-            return Vec::new();
-        }
-    }
+    let is_drawn_here = |cached: &crate::backend::shader_effect::CachedShaderEffect| {
+        cached.shader.is_texture_backed()
+            && (!prefer_framebuffer_backdrops || !cached.shader.supports_framebuffer_backdrop())
+    };
     // The few fields the backdrops read, copied out: they update the window's
     // backdrop cache below, so they cannot borrow it, and cloning the whole state
     // (its tree, layout and buffers) every frame cost more than drawing them.
@@ -10649,6 +10641,7 @@ fn backdrop_shader_elements_for_window(
     }
     let Some(decoration) = window_decorations
         .get(window)
+        .filter(|decoration| decoration.shader_buffers.iter().any(is_drawn_here))
         .map(|decoration| BackdropDecoration {
             id: decoration.snapshot.id.clone(),
             title: decoration.snapshot.title.clone(),
@@ -10659,11 +10652,7 @@ fn backdrop_shader_elements_for_window(
             shader_buffers: decoration
                 .shader_buffers
                 .iter()
-                .filter(|cached| {
-                    cached.shader.is_texture_backed()
-                        && (!prefer_framebuffer_backdrops
-                            || !cached.shader.supports_framebuffer_backdrop())
-                })
+                .filter(|cached| is_drawn_here(cached))
                 .cloned()
                 .collect(),
         })
@@ -16948,7 +16937,6 @@ fn tty_window_stack_elements(
                     } else {
                         visual_state.opacity
                     },
-                    decoration_ready,
                     false,
                     !use_full_window_snapshot,
                 );
@@ -18365,7 +18353,6 @@ fn tty_window_stack_elements(
                     _window_index,
                     window,
                     source_alpha,
-                    decoration_ready,
                     false,
                     false,
                 );
