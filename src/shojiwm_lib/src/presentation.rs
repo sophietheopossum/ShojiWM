@@ -148,6 +148,12 @@ pub(crate) fn primary_output_for_rect(
     stable_primary_output(&overlaps, current)
 }
 
+fn window_surface_ids(window: &Window) -> Vec<Id> {
+    let mut ids = Vec::new();
+    window.with_surfaces(|surface, _| ids.push(Id::from_wayland_resource(surface)));
+    ids
+}
+
 fn window_primary_output(window: &Window) -> Option<Output> {
     let mut current = None;
     window.with_surfaces(|surface, states| {
@@ -372,9 +378,9 @@ fn update_native_window_primary(
 ) {
     let visible_outputs = window_decorations
         .get(window)
-        .and_then(|decoration| decoration.managed_window.visible_outputs.clone());
+        .and_then(|decoration| decoration.managed_window.visible_outputs.as_deref());
     let Some(selected_primary_output) =
-        stable_primary_output_for_window(space, window, visible_outputs.as_deref())
+        stable_primary_output_for_window(space, window, visible_outputs)
     else {
         return;
     };
@@ -453,17 +459,22 @@ pub fn update_primary_scanout_output(
     // scanout output before collecting presentation feedback, Chrome would often behave as if the
     // output cadence was only ~60 Hz even when the monitor was actually running at 66 Hz.
     let throttle_debug = frame_throttle_debug_enabled();
+    // Of any output: a composition on another one can show a surface drawn here.
+    let composited = window_context
+        .composition_targets
+        .values()
+        .any(|targets| !targets.presented_sources().states.is_empty());
     for window in space.elements() {
-        let mut ids = Vec::new();
-        window.with_surfaces(|surface, _| ids.push(Id::from_wayland_resource(surface)));
         // Native fallbacks also assign primaries. Resolve the preview against the
         // previous frame's primary before any such assignment can erase hysteresis.
-        if let Some(selected) = composition_primary_output(
-            space.outputs().cloned(),
-            window_context.composition_targets,
-            &ids,
-            window_primary_output(window).as_ref(),
-        ) {
+        if composited
+            && let Some(selected) = composition_primary_output(
+                space.outputs().cloned(),
+                window_context.composition_targets,
+                &window_surface_ids(window),
+                window_primary_output(window).as_ref(),
+            )
+        {
             let states = synthetic_presented_states_for_window(window);
             window.with_surfaces(|surface, data| {
                 update_surface_primary_scanout_output(
@@ -1530,6 +1541,46 @@ mod composition_tests {
             None,
             "hidden preview must release its primary override"
         );
+    }
+
+    #[test]
+    fn a_window_composited_on_another_output_takes_that_one_as_its_primary() {
+        let client = crate::presentation_test_client::TestClient::new();
+        let window = client.window();
+        let (a, b) = (output("native"), output("preview"));
+        let mut space = Space::default();
+        space.map_output(&a, (0, 0));
+        space.map_output(&b, (100, 0));
+        space.map_element(window.clone(), (0, 0), false);
+        let mut targets = HashMap::from([
+            (a.name(), CompositionTargets::default()),
+            (b.name(), CompositionTargets::default()),
+        ]);
+        let ids = window_surface_ids(&window);
+        let frame_on = |targets: &HashMap<_, _>, drawn: &Output| {
+            update_primary_scanout_output(
+                &space,
+                drawn,
+                &smithay::input::pointer::CursorImageStatus::Hidden,
+                None,
+                &Default::default(),
+                &HashMap::new(),
+                &WindowPrimaryOutputContext {
+                    composition_targets: targets,
+                    snapshot_window_ids: None,
+                    restore_presented: true,
+                    restore_replacements: true,
+                },
+            );
+            window_primary_output(&window)
+        };
+        record(targets.get_mut(&b.name()).unwrap(), &ids[0], 100, true);
+        assert_eq!(
+            frame_on(&targets, &a),
+            Some(b.clone()),
+            "a frame of the output that composites nothing"
+        );
+        assert_eq!(frame_on(&targets, &b), Some(b.clone()));
     }
 
     #[test]
