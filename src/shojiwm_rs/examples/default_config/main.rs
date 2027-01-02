@@ -103,7 +103,9 @@ const REORDERING_TILED_WINDOW_Z_INDEX: i32 = -2_000_000_000;
 const DOCK_SHOW_ZONE_PX: f64 = 10.0;
 const DOCK_HIDE_ZONE_PX: f64 = 120.0;
 
-fn main() -> std::process::ExitCode {
+/// Public for the shojiwm_minka library, which builds this same file for
+/// MinkaDE's one binary.
+pub fn main() -> std::process::ExitCode {
     ConfigBuilder::new(setup)
         .name("minka")
         .hang_watchdog(session::hang_watchdog())
