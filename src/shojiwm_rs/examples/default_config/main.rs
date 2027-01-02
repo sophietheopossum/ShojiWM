@@ -71,6 +71,7 @@ use crate::{
 };
 
 use crate::minka::{
+    animation_activity::AnimationActivity,
     displays,
     drag_tabs::DragTabs,
     input::global_input,
@@ -78,6 +79,7 @@ use crate::minka::{
     layer_blur::wants_layer_blur,
     session, settings, shared, tentative,
     window_ipc::{self, WindowFeeds},
+    wobbly,
 };
 
 /// The window switcher's look.
@@ -241,10 +243,14 @@ fn setup() {
             workspace_scroll_snap_breakout_px: 48.0,
         })
     });
-    setup_effects(&switcher);
+    // Shared with the effects, the composition and the animations themselves,
+    // so the glass can pause while an animation runs.
+    let animation = AnimationActivity::new();
+    setup_effects(&switcher, &animation);
+    wobbly::configure_wobbly(&animation);
     let drag_tabs = DragTabs::new(&ipc);
     setup_events(&wm, &ipc, &drag_tabs);
-    setup_composition(&wm, &switcher, &drag_tabs);
+    setup_composition(&wm, &switcher, &animation, &drag_tabs);
 }
 
 /// MinkaConf's side of the IPC socket (minka/settings.rs). `settings.apply`
@@ -954,15 +960,17 @@ fn masked_blur(mask: Source, capture_padding: i32) -> Effect {
         )
 }
 
-fn setup_effects(switcher: &WindowSwitcher) {
+fn setup_effects(switcher: &WindowSwitcher, animation: &AnimationActivity) {
     // Blur behind the regions clients ask for (ext-background-effect). Off
     // while the window switcher is shown, then faded back in like the window
-    // backdrops.
+    // backdrops. Off while a window animation runs too: the blur would be
+    // redone on every one of its frames.
     let background_blur = backdrop_blur(switcher);
     let blur_suspended = switcher.blur_suspended();
-    COMPOSITOR
-        .effect
-        .background_with(move || (!blur_suspended.get()).then(|| background_blur.clone()));
+    let animation_running = animation.running();
+    COMPOSITOR.effect.background_with(move || {
+        (!blur_suspended.get() && !animation_running.get()).then(|| background_blur.clone())
+    });
 
     let layer_blur_mask = SurfaceEffect::new(masked_blur(layer_source(), 24).partial_redraw(true));
     let island = island_glass();
@@ -1165,10 +1173,15 @@ fn setup_events(wm: &WindowManager, ipc: &Ipc, drag_tabs: &DragTabs) {
 }
 
 /// `COMPOSITOR.window.composition`: frame, drag tabs and placement.
-fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher, drag_tabs: &DragTabs) {
+fn setup_composition(
+    wm: &WindowManager,
+    switcher: &WindowSwitcher,
+    animation: &AnimationActivity,
+    drag_tabs: &DragTabs,
+) {
     let wm = wm.clone();
     let switcher = switcher.clone();
-    let drag_tabs = drag_tabs.clone();
+    let (animation, drag_tabs) = (animation.clone(), drag_tabs.clone());
     COMPOSITOR.window.composition(move |window| {
         // Read in the body on purpose: these switch the whole structure, so a
         // change re-runs this function (like the TSX version).
@@ -1283,9 +1296,10 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher, drag_tabs: &
         }
 
         // No backdrop effects while the window switcher shows the windows as
-        // textures: there is nothing under a window there to blur. Read here
-        // on purpose: it switches the structure.
-        let blur_suspended = switcher.blur_suspended().get();
+        // textures: there is nothing under a window there to blur. None while
+        // a window animation runs either: the blur would be redone on every
+        // one of its frames. Read here on purpose: it switches the structure.
+        let blur_suspended = switcher.blur_suspended().get() || animation.running().get();
         let contents = Flex::row().child(decorated_contents(
             is_terminal,
             (!blur_suspended).then_some(&switcher),
@@ -1312,7 +1326,8 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher, drag_tabs: &
 const WINDOW_CORNER_RADIUS: f64 = 10.0;
 
 /// Client area of a server-side decorated window. Without `blur` (the window
-/// switcher is open) there are no backdrop effects.
+/// switcher is open, or a window animation runs) there are no backdrop
+/// effects.
 fn decorated_contents(is_terminal: bool, blur: Option<&WindowSwitcher>) -> Element {
     if is_terminal {
         let Some(switcher) = blur else {

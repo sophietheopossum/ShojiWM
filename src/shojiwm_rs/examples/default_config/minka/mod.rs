@@ -13,7 +13,10 @@
 //! - `tentative`: a display change on trial (`displays.try`/`keep`/`undo`)
 //! - `layer_blur`: which layers get a blur
 //! - `drag_tabs`: the drag halo around windows, in place of a title bar
+//! - `wobbly`: wobbly windows while dragging (KWin via dcrey7's port)
+//! - `animation_activity`: running window animations (pauses the glass)
 
+pub mod animation_activity;
 pub mod displays;
 pub mod drag_tabs;
 pub mod input;
@@ -23,6 +26,7 @@ pub mod settings;
 pub mod shared;
 pub mod tentative;
 pub mod window_ipc;
+pub mod wobbly;
 
 use serde_json::{Value, json};
 use shojiwm_rs::prelude::Rect;
