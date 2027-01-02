@@ -172,10 +172,10 @@ const POINTER_REPICK_DELAY_MS: f64 = 50.0;
 const SNAP_EDGE_PX: f64 = 16.0;
 const SNAP_CORNER_PX: f64 = 140.0;
 const SNAP_GAP_PX: f64 = 8.0;
-// A floating window let go of with its title bar out of reach (under a bar,
-// below the bottom of the screen) is moved back: the whole height of its title
-// bar inside the usable area of a monitor, and this much of its width.
-const DROP_REACHABLE_HEIGHT_PX: f64 = TITLEBAR_HEIGHT;
+// A floating window let go of out of reach (under a bar, below the bottom of
+// the screen) is moved back: this much of it, its drag halo included, inside
+// the usable area of a monitor. Any edge drags it, so any part will do.
+const DROP_REACHABLE_HEIGHT_PX: f64 = EDGE_DRAG_HALO_PX + 16.0;
 const DROP_REACHABLE_WIDTH_PX: f64 = 96.0;
 
 const OPEN_ANIMATION_CHANNEL: &str = "window.open";
@@ -185,7 +185,6 @@ const WORKSPACE_VISUAL_ANIMATION_CHANNEL: &str = "workspace.visual";
 const WORKSPACE_VISUAL_RECT_ANIMATION_CHANNEL: &str = "workspace.visual.rect";
 const WORKSPACE_VISUAL_OPACITY_ANIMATION_CHANNEL: &str = "workspace.visual.opacity";
 pub const WINDOW_BORDER_PX: f64 = 2.0;
-pub const TITLEBAR_HEIGHT: f64 = 30.0;
 /// Transparent chrome ring around each non-maximized window. It is the drag
 /// surface (decoration chrome hit-tests as Move) and hosts the hover-revealed
 /// drag tab; there is no titlebar.
@@ -4049,11 +4048,11 @@ impl HybridWindowManager {
     }
 
     /// Where a floating window let go of at `rect` is left: `rect` itself
-    /// while its title bar can be grabbed on some monitor (the whole bar
-    /// height, and `DROP_REACHABLE_WIDTH_PX` of it, inside that monitor's
-    /// usable area, so not under a bar), else `rect` moved the least way onto
-    /// the usable area of the monitor under the pointer. A title bar across
-    /// two monitors is reachable where either holds enough of it.
+    /// while it can be grabbed on some monitor (`DROP_REACHABLE_HEIGHT_PX` and
+    /// `DROP_REACHABLE_WIDTH_PX` of it inside that monitor's usable area, so
+    /// not under a bar), else `rect` moved the least way onto the usable area
+    /// of the monitor under the pointer. A window across two monitors is
+    /// reachable where either holds enough of it.
     fn reachable_drop_rect(&self, event: &WindowMoveEventSnapshot, rect: Rect) -> Rect {
         let usable_of = |monitor: &str| {
             COMPOSITOR
@@ -4062,12 +4061,12 @@ impl HybridWindowManager {
                 .or_else(|| output_rect(monitor))
         };
         let reach_width = DROP_REACHABLE_WIDTH_PX.min(rect.width);
+        let reach_height = DROP_REACHABLE_HEIGHT_PX.min(rect.height);
         let reachable = output_list().iter().any(|monitor| {
             usable_of(monitor).is_some_and(|usable| {
                 let shown_width = rect.right().min(usable.right()) - rect.x.max(usable.x);
-                rect.y >= usable.y
-                    && rect.y + DROP_REACHABLE_HEIGHT_PX <= usable.bottom()
-                    && shown_width >= reach_width
+                let shown_height = rect.bottom().min(usable.bottom()) - rect.y.max(usable.y);
+                shown_height >= reach_height && shown_width >= reach_width
             })
         });
         if reachable {
@@ -4083,7 +4082,11 @@ impl HybridWindowManager {
                 usable.x + reach_width - rect.width,
                 usable.right() - reach_width,
             ),
-            clamp_axis(rect.y, usable.y, usable.bottom() - DROP_REACHABLE_HEIGHT_PX),
+            clamp_axis(
+                rect.y,
+                usable.y + reach_height - rect.height,
+                usable.bottom() - reach_height,
+            ),
             rect.width,
             rect.height,
         )

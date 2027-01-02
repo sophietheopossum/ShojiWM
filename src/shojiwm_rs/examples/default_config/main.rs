@@ -9,11 +9,21 @@
 //!
 //! Its shaders and icons are in `assets/` next to it: relative asset paths
 //! resolve against that directory.
+//!
+//! This is Minka's copy. It is kept as a patch on upstream's file: change
+//! what is here in place, and put only what upstream has nothing like in
+//! `minka/`, so that upstream's changes keep merging into it.
+//!
+//! A run without `--tty` counts as nested (see `minka::session::nested`): it
+//! starts none of the desktop's apps and keeps its hang reports out of the
+//! real session's.
 
 mod drag_and_drop;
 mod flip_3d;
 mod island_glass;
+#[allow(dead_code)] // Not bound, see `setup`.
 mod lid_policy;
+#[allow(dead_code)] // MinkaFX draws it, see `setup_ipc`.
 mod snap_preview;
 mod window_animation;
 mod window_grid;
@@ -21,8 +31,10 @@ mod window_manager;
 mod window_switcher;
 mod workspace;
 
+mod minka;
+
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
@@ -31,18 +43,14 @@ use serde_json::{Value, json};
 use shojiwm_rs::{
     ipc::IpcServer,
     prelude::*,
-    runtime_input::{
-        RuntimeInputAccelProfile, RuntimeInputConfig, RuntimeInputDeviceConfig,
-        RuntimeInputMotionSpace, RuntimeInputScrollMethod, RuntimeKeyboardInputConfig,
-        RuntimePointerInputConfig, RuntimeTouchpadInputConfig,
-    },
+    runtime_input::{RuntimeInputConfig, RuntimeInputDeviceConfig, RuntimeKeyboardInputConfig},
     runtime_process::RuntimeProcessRestartPolicy,
     runtime_workspace::{
         RuntimeWorkspaceConfigUpdate, RuntimeWorkspaceEntry, RuntimeWorkspaceGroupConfig,
     },
     ssd::{
         OpaqueRegionPolicy, PointerMoveEventSnapshot, PopupParentKindSnapshot, SurfacePolicy,
-        WindowDecorationModeSnapshot, WindowDecorationStateSnapshot,
+        WindowDecorationModeSnapshot, WindowDecorationStateSnapshot, WindowMovePhaseSnapshot,
     },
 };
 
@@ -50,17 +58,26 @@ use crate::{
     drag_and_drop::install_drag_and_drop,
     flip_3d::create_flip_3d,
     island_glass::island_glass,
-    snap_preview::SnapPreviewOverlay,
     window_grid::create_window_grid,
     window_manager::{
-        TITLEBAR_HEIGHT, WINDOW_BORDER_PX, WINDOW_STATE_FULLSCREEN, WINDOW_STATE_MAXIMIZED,
+        EDGE_DRAG_HALO_PX, WINDOW_BORDER_PX, WINDOW_STATE_FULLSCREEN, WINDOW_STATE_MAXIMIZED,
         WINDOW_STATE_MINIMIZE_VISUAL_IDLE, WINDOW_STATE_MINIMIZED, WINDOW_STATE_RECT,
-        WINDOW_STATE_SNAP_ZONE, WINDOW_STATE_TILE_DRAGGING, WINDOW_STATE_TILE_REORDERING,
-        WINDOW_STATE_TILED, WINDOW_STATE_VISIBLE_OUTPUTS, WINDOW_STATE_WORKSPACE_OFFSET_Y,
+        WINDOW_STATE_TILE_DRAGGING, WINDOW_STATE_TILE_REORDERING, WINDOW_STATE_TILED,
+        WINDOW_STATE_VISIBLE_OUTPUTS, WINDOW_STATE_WORKSPACE_OFFSET_Y,
         WINDOW_STATE_WORKSPACE_OPACITY, WINDOW_STATE_WORKSPACE_TILED,
         WINDOW_STATE_WORKSPACE_VISIBLE, WindowManager, WorkspaceGestureSpeed, output_rect,
     },
-    window_switcher::{TitlebarButton, WindowSwitcher},
+    window_switcher::WindowSwitcher,
+};
+
+use crate::minka::{
+    displays,
+    drag_tabs::DragTabs,
+    input::global_input,
+    js_numbers,
+    layer_blur::wants_layer_blur,
+    session, settings, shared, tentative,
+    window_ipc::{self, WindowFeeds},
 };
 
 /// The window switcher's look.
@@ -86,11 +103,10 @@ const DOCK_HIDE_ZONE_PX: f64 = 120.0;
 
 fn main() -> std::process::ExitCode {
     ConfigBuilder::new(setup)
-        .name("rust-default-config")
-        .asset_root(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/examples/default_config/assets"
-        ))
+        .name("minka")
+        .hang_watchdog(session::hang_watchdog())
+        .pin_memory(session::pin_memory())
+        .asset_root(session::asset_root())
         .run()
 }
 
@@ -104,54 +120,58 @@ fn uses_client_decoration(decoration: &WindowDecorationStateSnapshot) -> bool {
 /// The client geometry plus the frame the decoration adds around it.
 ///
 /// Must match the frame the composition draws: a client-decorated window gets
-/// only the border, so counting the title bar would size its client past what
+/// only the border, so counting the drag halo would size its client past what
 /// the layout meant (and past the client's own maximum). The border is drawn
 /// for both, so it is counted for both; a config that drops the border for
 /// client-decorated windows must drop `WINDOW_BORDER_PX` here too.
 fn natural_root_rect(window: Window) -> Rect {
     let client = window.position().get_untracked();
-    let titlebar = if uses_client_decoration(&window.decoration().get_untracked()) {
-        0.0
+    let chrome = if uses_client_decoration(&window.decoration().get_untracked()) {
+        WINDOW_BORDER_PX
     } else {
-        TITLEBAR_HEIGHT
+        EDGE_DRAG_HALO_PX + WINDOW_BORDER_PX
     };
     Rect::new(
-        client.x - WINDOW_BORDER_PX,
-        client.y - titlebar - WINDOW_BORDER_PX,
-        client.width + WINDOW_BORDER_PX * 2.0,
-        client.height + titlebar + WINDOW_BORDER_PX * 2.0,
+        client.x - chrome,
+        client.y - chrome,
+        client.width + chrome * 2.0,
+        client.height + chrome * 2.0,
     )
 }
 
+/// The order matters: the settings' cursor must replace the default one, and
+/// the window manager must exist before anything that drives it.
 fn setup() {
     COMPOSITOR.env.apply([
         ("QT_QPA_PLATFORM", "wayland;xcb"),
         ("QT_QPA_PLATFORMTHEME", "qt6ct"),
-        ("QT_IM_MODULE", "fcitx"),
-        ("XMODIFIERS", "@im=fcitx"),
-        ("SDL_IM_MODULE", "fcitx"),
         ("GLFW_IM_MODULE", "ibus"),
         ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
+        // Firefox ran through XWayland here (8/7/2026), where fractional
+        // scaling makes click hit-testing unreliable: "some clicks don't
+        // work". For this session only: KDE keeps whatever it was doing.
+        ("MOZ_ENABLE_WAYLAND", "1"),
+        ("MOZ_DBUS_REMOTE", "1"),
     ]);
     COMPOSITOR.env.publish();
-    COMPOSITOR.cursor.configure("Bibata-Modern-Ice", 24);
+    // For a settings file with no cursor section, and MinkaConf's default
+    // too; the settings' own choice replaces it straight away.
+    COMPOSITOR
+        .cursor
+        .configure(shared::CURSOR_THEME, shared::CURSOR_SIZE);
+    session::apply_cursor_settings();
 
-    // Closing the lid does what logind.conf says (`Logind`); set on_battery
-    // or on_external_power to `Perform(PowerAction::Suspend)`, `Ignore`, ...
-    // to choose. While it is shut with another display on, the built-in panel
-    // stays dark. See lid_policy.rs for the callbacks and the guards against a
-    // stuck lid switch.
-    lid_policy::bind_lid_policy(lid_policy::LidPolicyOptions {
-        on_battery: lid_policy::LidCloseAction::Logind,
-        on_external_power: lid_policy::LidCloseAction::Logind,
-        ..Default::default()
-    });
+    // No lid policy (lid_policy.rs): the lid is logind's, and the sleep guard
+    // in MinkaDE's tools/sleep would work against one.
 
     COMPOSITOR.process.once(
         "GTK-CSD-control-buttons",
         Command::shell("gsettings set org.gnome.desktop.wm.preferences button-layout ':minimize,maximize,close'"),
     );
 
+    // What the client asks for, Firefox included. A special case for Firefox
+    // on top of this and of the button layout above gave it a border that
+    // stayed through maximize.
     COMPOSITOR.window.decoration(|_window, context| {
         context
             .client_preference
@@ -168,11 +188,15 @@ fn setup() {
         .window
         .kde_default_decoration(|_client| WindowDecorationModeSnapshot::Server);
 
-    // Triple buffering: render the next frame while the previous one waits
-    // for its vblank.
-    COMPOSITOR.rendering.frame_pacing(FramePacing::Throughput);
+    // Render a frame only once the previous one is on screen. Throughput
+    // (triple buffering) either shows a running video one refresh later, or
+    // renders twice for each flip and finds nothing new the first time. It
+    // helps only while a frame takes longer than a refresh to draw;
+    // `frame_pacing_with` can choose it for one output.
+    COMPOSITOR.rendering.frame_pacing(FramePacing::LowLatency);
 
     let wm = WindowManager::new(natural_root_rect);
+    wm.with(|wm| wm.set_workspaces_enabled(settings::workspaces_enabled()));
     // Window switcher (Super+Tab, see `WINDOW_SWITCHER_STYLE`).
     let switcher = {
         let stack_wm = wm.clone();
@@ -180,7 +204,7 @@ fn setup() {
             if window.state(&WINDOW_STATE_FULLSCREEN).get_untracked() {
                 FULLSCREEN_Z_INDEX
             } else {
-                untrack(|| window_z_index(&stack_wm, window))
+                untrack(|| window_z_index(stack_wm.window_z_index(window).get(), window))
             }
         };
         match WINDOW_SWITCHER_STYLE {
@@ -188,27 +212,21 @@ fn setup() {
             WindowSwitcherStyle::Grid => create_window_grid(wm.clone(), stack_order),
         }
     };
-    // The grid's selected card: its title bar buttons work.
-    switcher.set_titlebar_button_at(titlebar_button_at);
     // Drag and drop: the dragged image on a card with the action and the
     // kind of data, flying back when a drop is refused (drag_and_drop.rs).
     install_drag_and_drop();
-    // Where a dragged window will land (snap_preview.rs), drawn here so it
-    // shows whichever shell runs.
-    let snap_preview = SnapPreviewOverlay::new();
     {
         let switcher = switcher.clone();
-        let snap_preview = snap_preview.clone();
         COMPOSITOR.rendering.composition(move |output| {
             switcher
                 .compose(output)
-                .or_else(|| snap_preview.compose(output))
                 .unwrap_or_else(OutputStack::default_stacking)
         });
     }
-    let ipc = setup_ipc(&wm, &snap_preview);
+    let ipc = setup_ipc(&wm);
     setup_processes();
-    setup_key_bindings(&wm, &ipc, &switcher);
+    let sync_desktop_keys = setup_key_bindings(&wm, &ipc, &switcher);
+    setup_settings(&ipc, sync_desktop_keys);
     setup_outputs_and_input();
     wm.with(|wm| {
         wm.configure_workspace_gesture_speed(WorkspaceGestureSpeed {
@@ -224,8 +242,35 @@ fn setup() {
         })
     });
     setup_effects(&switcher);
-    setup_events(&wm, &ipc);
-    setup_composition(&wm, &switcher);
+    let drag_tabs = DragTabs::new(&ipc);
+    setup_events(&wm, &ipc, &drag_tabs);
+    setup_composition(&wm, &switcher, &drag_tabs);
+}
+
+/// MinkaConf's side of the IPC socket (minka/settings.rs). `settings.apply`
+/// re-runs everything the settings feed, and takes effect immediately.
+fn setup_settings(ipc: &Ipc, sync_desktop_keys: impl Fn(bool) + 'static) {
+    let Some(server) = &ipc.server else {
+        return;
+    };
+    {
+        let ipc = ipc.clone();
+        settings::serve_settings(server, move |workspaces_toggled| {
+            if workspaces_toggled {
+                let enabled = settings::workspaces_enabled();
+                ipc.wm.with(|wm| wm.set_workspaces_enabled(enabled));
+                sync_desktop_keys(enabled);
+                ipc.schedule_workspace_broadcast();
+            }
+            COMPOSITOR.input.reconfigure();
+            COMPOSITOR.output.reconfigure();
+            session::apply_cursor_settings();
+        });
+    }
+    // The displays page: the outputs as it shows them, and a display change
+    // on trial, undone unless it is kept.
+    let trial = tentative::serve_tentative(server);
+    displays::serve_outputs(server, &trial);
 }
 
 /// External IPC for the bar:
@@ -236,6 +281,11 @@ fn setup() {
 /// - `workspaces.toggleTiling { monitor? }`
 /// - `windows.activate { windowId }`
 /// - broadcasts: `workspaces.changed`, `dock.proximity`, `snap.preview`
+///
+/// Minka's apps have more on the same socket: the other `windows.*` methods
+/// and `debug.geometry` (minka/window_ipc.rs), `settings.*`, `outputs.get` and
+/// `displays.*` ([`setup_settings`]), and the broadcasts `ui.startMenu` and
+/// `ui.minkashot` ([`setup_key_bindings`]).
 #[derive(Clone)]
 struct Ipc {
     server: Option<IpcServer>,
@@ -243,20 +293,29 @@ struct Ipc {
     last_workspaces: Rc<RefCell<String>>,
     last_snap: Rc<RefCell<String>>,
     dock_proximity: Rc<RefCell<BTreeMap<String, bool>>>,
+    /// Set while a workspace broadcast waits for the window manager.
+    workspace_broadcast_deferred: Rc<Cell<bool>>,
+    windows: WindowFeeds,
 }
 
 impl Ipc {
     fn broadcast(&self, event: &str, payload: Value) {
         if let Some(server) = &self.server {
-            server.broadcast(event, payload);
+            server.broadcast(event, js_numbers(payload));
         }
     }
 
     /// Stage the protocol workspace model (before the reply goes out, so bars
     /// see it on this turn) and push the diffed view over IPC.
     fn schedule_workspace_broadcast(&self) {
+        if self.defer_while_busy(
+            &self.workspace_broadcast_deferred,
+            Self::schedule_workspace_broadcast,
+        ) {
+            return;
+        }
         COMPOSITOR.workspace.reconfigure();
-        let view = self.wm.read(|wm| wm.view_for_ipc()).to_json();
+        let view = self.view();
         let encoded = view.to_string();
         if *self.last_workspaces.borrow() == encoded {
             return;
@@ -294,7 +353,7 @@ impl Ipc {
     }
 }
 
-fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
+fn setup_ipc(wm: &WindowManager) -> Ipc {
     let server = match IpcServer::new() {
         Ok(server) => Some(server),
         Err(error) => {
@@ -308,6 +367,8 @@ fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
         last_workspaces: Rc::default(),
         last_snap: Rc::default(),
         dock_proximity: Rc::default(),
+        workspace_broadcast_deferred: Rc::default(),
+        windows: WindowFeeds::default(),
     };
 
     // Workspaces a bar asked to create (by number). The view lists only
@@ -404,9 +465,10 @@ fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
 
     if let Some(server) = &ipc.server {
         {
-            let wm = wm.clone();
-            server.handle("workspaces.get", move |_| {
-                Ok(wm.read(|wm| wm.view_for_ipc()).to_json())
+            let ipc = ipc.clone();
+            server.handle_with_client("workspaces.get", move |params, client| {
+                ipc.renew_rects_lease(params, client);
+                Ok(Some(ipc.view()))
             });
         }
         {
@@ -443,7 +505,10 @@ fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
         {
             let ipc = ipc.clone();
             server.handle("workspaces.toggleTiling", move |params| {
-                match params["monitor"].as_str() {
+                let monitor = params["monitor"]
+                    .as_str()
+                    .filter(|monitor| !monitor.is_empty());
+                match monitor {
                     Some(monitor) => ipc
                         .wm
                         .with(|wm| wm.toggle_workspace_tiling_for_monitor(monitor)),
@@ -463,13 +528,13 @@ fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
                 Ok(Value::Null)
             });
         }
+        window_ipc::serve_windows(server, &ipc);
     }
 
-    // Snap-zone preview: drawn by `snap_preview`, and also sent to shells
-    // that want to draw their own.
+    // Snap-zone preview: sent to MinkaFX, which draws it, so snap_preview.rs
+    // does not.
     {
         let ipc = ipc.clone();
-        let snap_preview = snap_preview.clone();
         wm.set_snap_preview_broadcaster(move |preview| {
             let payload = json!({
                 "monitor": preview.monitor,
@@ -483,7 +548,6 @@ fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
                 return;
             }
             *ipc.last_snap.borrow_mut() = encoded;
-            snap_preview.update(preview);
             ipc.broadcast("snap.preview", payload);
         });
     }
@@ -503,14 +567,67 @@ fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
 }
 
 fn setup_processes() {
-    COMPOSITOR
-        .process
-        .once("fcitx5", Command::shell("fcitx5 -d"));
-    // shoji-bar-3, the session's shell. The shader is compiled first; `;`
-    // rather than `&&` so a failed build still starts the previous one.
+    // A nested instance for testing must not start a second MinkaShell (its
+    // bar and dock would reserve their zones twice) or a second set of
+    // clipboard watchers. Once-per-session is per compositor process, so
+    // nothing else stops it.
+    if session::nested() {
+        return;
+    }
+    // MinkaShell, the session's shell. Its launcher (dist/minkashell in the
+    // shell's directory) runs the shell from minka, restarts it if it dies,
+    // and appends the output to ~/.local/state/minka/minkashell.log, so what a
+    // shell printed before it died outlives the session. MINKA_SHELL_DIR
+    // overrides the installed location for repo-checkout sessions (set in
+    // shojiwm-env.fish); the package installs it in /usr/share/minka.
     COMPOSITOR.process.once(
         "shell",
-        Command::shell("cd ~/.config/shoji-bar-3 && bash build.sh; exec quickshell --path ."),
+        Command::shell(
+            "DIR=\"${MINKA_SHELL_DIR:-/usr/share/minka/MinkaShell}\"; exec \"$DIR/dist/minkashell\" \"$DIR\"",
+        ),
+    );
+    // MinkaShot: freeze-frame screenshot tool. Its Rust daemon
+    // (`minkashot daemon`) runs all session, so the Print binding's
+    // ui.minkashot broadcast always has a listener. minka-keep runs it from
+    // minka, appends its output to ~/.local/state/minka/minkashot.log and
+    // restarts it if it dies, as the shell's launcher does. Exec'd, so the
+    // compositor is its parent.
+    COMPOSITOR.process.once(
+        "minkashot",
+        Command::shell("exec /usr/lib/minka/minka-keep minkashot daemon"),
+    );
+    // MinkaMon: the system monitor. Started with the session because duo
+    // mode designs it in: the ScreenPad's side panel and dock reserve their
+    // exclusive zones and MinkaMon's schematic fills whatever is left.
+    // Launched via its wrapper so autostarted and start-menu launches share
+    // one rolling log (~/.local/state/minka/minkamon.log), hence no redirect.
+    //
+    // The `sleep` is load-bearing: it MUST bind its layer surface after
+    // MinkaShell binds the ScreenPad wallpaper. ShojiWM sorts Background and
+    // Bottom into one bucket ordered by bind order rather than by layer, so
+    // whichever binds later wins. Remove it only once the compositor orders
+    // those two layers properly.
+    COMPOSITOR.process.once(
+        "minkamon",
+        Command::shell(
+            "MINKA_MON=\"${MINKA_MON_BIN:-/usr/bin/minkamon}\"; [ -x \"$MINKA_MON\" ] || exit 0; sleep 5; exec \"$MINKA_MON\" \"${MINKA_MON_DIR:-/usr/share/minka/MinkaMon}\"",
+        ),
+    );
+    // MinkaFX: the Guido-style wgpu overlay process (snap preview, future
+    // OSDs). A missing or not-yet-built binary is a silent no-op.
+    COMPOSITOR.process.once(
+        "MinkaFX",
+        Command::shell(
+            "MINKA_FX=\"${MINKA_FX_BIN:-/usr/bin/MinkaFX}\"; [ -x \"$MINKA_FX\" ] && exec \"$MINKA_FX\" > /tmp/minkafx.log 2>&1",
+        ),
+    );
+    // Polkit authentication agent: without one, anything that needs
+    // privilege escalation fails silently. `once` rather than a restarting
+    // service: polkit permits one agent per session, so a duplicate exits
+    // immediately and a restart-on-exit policy would loop on that.
+    COMPOSITOR.process.once(
+        "polkit-agent",
+        Command::shell("/usr/lib/polkit-kde-authentication-agent-1"),
     );
     // cliphist history watchers, restarted if they ever exit.
     COMPOSITOR.process.service(
@@ -525,16 +642,38 @@ fn setup_processes() {
         ]),
         RuntimeProcessRestartPolicy::OnExit,
     );
+    session::report_previous_hangs();
 }
 
 fn spawn(command: &str) {
     COMPOSITOR.process.spawn(Command::shell(command));
 }
 
-fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) {
+/// Backlight device for Fn+F4 / Fn+F5 (the XF86MonBrightness* keysyms).
+///
+/// The Duo has two panels with independent backlights, so the keys act on
+/// whichever one currently holds focus: eDP-1 is the 1920x1080 main panel,
+/// while the ScreenPad Plus enumerates as an internal DisplayPort output
+/// (DP-1, 1920x515) rather than a second eDP. Anything else (an external
+/// monitor, which has no sysfs backlight anyway) falls back to the main
+/// panel so the keys always do something predictable.
+fn backlight_for(connector: &str) -> &'static str {
+    match connector {
+        "DP-1" => "asus_screenpad",
+        _ => "intel_backlight",
+    }
+}
+
+/// Returns the switch that binds or releases the virtual-desktop keys when
+/// desktops are turned on or off.
+fn setup_key_bindings(
+    wm: &WindowManager,
+    ipc: &Ipc,
+    switcher: &WindowSwitcher,
+) -> impl Fn(bool) + use<> {
     // Shortcuts built into the compositor; `false` turns one off.
     COMPOSITOR.key.set_builtin(BuiltinShortcuts {
-        quit: true,   // Super+Shift+Q
+        quit: false,  // Super+Shift+Q would end the session at once
         reload: true, // Super+Shift+R
     });
 
@@ -566,15 +705,36 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
         .key
         .bind("prev", "XF86AudioPrev", || spawn("playerctl previous"));
 
-    // shoji-bar-3's launcher on the monitor under the cursor (Quickshell's
-    // IPC is addressed by config path, so a hand-started bar works too).
-    let toggle_launcher = {
+    // brightnessctl writes through logind's D-Bus session interface, so no
+    // setuid binary or udev rule is needed. `-n` keeps a floor of one step:
+    // with no OSD yet, a fully black panel is indistinguishable from a crash.
+    // It must stay without a value: the flag takes an *optional* argument,
+    // so a spaced `-n 1` leaves the 1 as a positional, which brightnessctl
+    // reads as an unknown operation and quietly downgrades the whole run to
+    // `info` (exit 0, no write).
+    for (id, shortcut, delta) in [
+        ("brightness-up", "XF86MonBrightnessUp", "5%+"),
+        ("brightness-down", "XF86MonBrightnessDown", "5%-"),
+    ] {
         let wm = wm.clone();
-        move || {
+        COMPOSITOR.key.bind(id, shortcut, move || {
             let monitor = wm.with(|wm| wm.current_monitor_name());
             spawn(&format!(
-                "quickshell -p ~/.config/shoji-bar-3 ipc call launcher toggleOn \"{monitor}\""
+                "brightnessctl -d {} -n set {delta}",
+                backlight_for(&monitor)
             ));
+        });
+    }
+
+    // MinkaShell's start menu on the monitor under the cursor.
+    let toggle_launcher = {
+        let ipc = ipc.clone();
+        move || {
+            let monitor = ipc.wm.with(|wm| wm.current_monitor_name());
+            ipc.broadcast(
+                "ui.startMenu",
+                json!({ "connector": monitor, "action": "toggle" }),
+            );
         }
     };
     COMPOSITOR
@@ -583,20 +743,9 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
     // A Super tap: fires on release when nothing else was pressed meanwhile.
     COMPOSITOR
         .key
-        .bind_tap("launcher-tap", "Super", 300, toggle_launcher);
-    {
-        let wm = wm.clone();
-        COMPOSITOR.key.bind("clipboard", "Super+V", move || {
-            let monitor = wm.with(|wm| wm.current_monitor_name());
-            spawn(&format!(
-                "quickshell -p ~/.config/shoji-bar-3 ipc call launcher clipboardOn \"{monitor}\""
-            ));
-        });
-    }
-    // A lock covers every screen; the shell refuses to unlock over IPC.
-    COMPOSITOR.key.bind("lock", "Super+L", || {
-        spawn("quickshell -p ~/.config/shoji-bar-3 ipc call session lock");
-    });
+        .bind_release("launcher-tap", "Super", toggle_launcher);
+    // Super+V is unbound until MinkaShell has a clipboard picker; the
+    // cliphist watchers already collect its history.
     COMPOSITOR.key.bind("screenshot", "Super+P", || {
         spawn("hyprshot -m region --raw | swappy -f -")
     });
@@ -605,6 +754,12 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
         .bind("screenshot-freeze", "Super+Ctrl+P", || {
             spawn("hyprshot -m region --freeze --raw | swappy -f -");
         });
+    {
+        let ipc = ipc.clone();
+        COMPOSITOR.key.bind("minkashot", "Print", move || {
+            ipc.broadcast("ui.minkashot", json!({ "action": "interactive" }));
+        });
+    }
 
     let bind = |id: &str,
                 shortcut: &str,
@@ -618,6 +773,12 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
             }
         });
     };
+    bind("cycle-windows", "Alt+Tab", true, |wm| {
+        wm.cycle_workspace_focus(1)
+    });
+    bind("cycle-windows-back", "Alt+Shift+Tab", true, |wm| {
+        wm.cycle_workspace_focus(-1)
+    });
     bind("toggle-tiling-mode", "Super+S", true, |wm| {
         wm.toggle_current_workspace_tiling()
     });
@@ -633,16 +794,17 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
     bind("close-focused-window", "Super+Q", false, |wm| {
         wm.close_focused_window()
     });
+    bind("close-focused-window-alt-f4", "Alt+F4", false, |wm| {
+        wm.close_focused_window()
+    });
     bind("toggle-focused-window-maximize", "Super+M", false, |wm| {
         wm.toggle_focused_window_maximize()
     });
     bind("toggle-focused-window-fullscreen", "Super+F", false, |wm| {
         wm.toggle_focused_window_fullscreen()
     });
-    // Tiling keys. Super+arrows stay on this monitor: focus stops at the end
-    // of the row. Ctrl adds force: at the end of the row it breaks through to
-    // the monitor beside (by where the outputs are placed), and up/down switch
-    // workspaces. Shift carries the focused window along.
+    // Tiling keys. Super+arrows stay on this monitor, with Ctrl too: focus
+    // stops at the end of the row. Shift carries the focused window along.
     // Keyboard focus takes the cursor to the window it lands on (Hyprland's
     // warp); `false` leaves the cursor where it is.
     ipc.wm.with(|wm| wm.warp_cursor_on_keyboard_focus = true);
@@ -652,20 +814,17 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
     bind("tile-focus-right", "Super+Right", false, |wm| {
         wm.focus_tile(1)
     });
-    // The two tiles nearest the middle of the screen side by side, half each;
-    // one alone on it (maximized) gets half of it.
-    bind("tile-halve", "Super+H", false, |wm| wm.halve_middle_tiles());
     bind(
         "tile-focus-left-or-monitor",
         "Super+Ctrl+Left",
         false,
-        |wm| wm.focus_tile_or_monitor(-1),
+        |wm| wm.focus_tile(-1),
     );
     bind(
         "tile-focus-right-or-monitor",
         "Super+Ctrl+Right",
         false,
-        |wm| wm.focus_tile_or_monitor(1),
+        |wm| wm.focus_tile(1),
     );
     bind("tile-move-left", "Super+Shift+Left", true, |wm| {
         wm.move_focused_tile(-1)
@@ -673,33 +832,41 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
     bind("tile-move-right", "Super+Shift+Right", true, |wm| {
         wm.move_focused_tile(1)
     });
-    bind(
-        "tile-move-left-or-monitor",
-        "Super+Ctrl+Shift+Left",
-        true,
-        |wm| wm.move_focused_tile_or_monitor(-1),
-    );
-    bind(
-        "tile-move-right-or-monitor",
-        "Super+Ctrl+Shift+Right",
-        true,
-        |wm| wm.move_focused_tile_or_monitor(1),
-    );
-    bind("window-move-workspace-prev", "Super+Shift+Up", true, |wm| {
-        wm.move_focused_window_to_workspace(-1)
-    });
-    bind(
-        "window-move-workspace-next",
-        "Super+Shift+Down",
-        true,
-        |wm| wm.move_focused_window_to_workspace(1),
-    );
-    bind("workspace-prev", "Super+Ctrl+Up", true, |wm| {
-        wm.switch_workspace_by_key(-1)
-    });
-    bind("workspace-next", "Super+Ctrl+Down", true, |wm| {
-        wm.switch_workspace_by_key(1)
-    });
+    // Bound only while virtual desktops are on: an unbound shortcut is not
+    // intercepted, so with desktops off these reach the focused app.
+    let desktop_keys: [(&str, &str, fn(&mut window_manager::HybridWindowManager)); 4] = [
+        ("window-move-workspace-prev", "Super+Shift+Up", |wm| {
+            wm.move_focused_window_to_workspace(-1)
+        }),
+        ("window-move-workspace-next", "Super+Shift+Down", |wm| {
+            wm.move_focused_window_to_workspace(1)
+        }),
+        ("workspace-prev", "Super+Ctrl+Up", |wm| {
+            wm.switch_workspace(-1)
+        }),
+        ("workspace-next", "Super+Ctrl+Down", |wm| {
+            wm.switch_workspace(1)
+        }),
+    ];
+    let sync_desktop_keys = {
+        let ipc = ipc.clone();
+        move |enabled: bool| {
+            for (id, shortcut, run) in desktop_keys {
+                if !enabled {
+                    COMPOSITOR.key.unbind(id);
+                    continue;
+                }
+                let ipc = ipc.clone();
+                COMPOSITOR.key.bind(id, shortcut, move || {
+                    if settings::workspaces_enabled() {
+                        ipc.wm.with(run);
+                        ipc.schedule_workspace_broadcast();
+                    }
+                });
+            }
+        }
+    };
+    sync_desktop_keys(settings::workspaces_enabled());
 
     let fps_counter = Rc::new(std::cell::Cell::new(false));
     COMPOSITOR.key.bind("fps", "Super+Shift+F", move || {
@@ -711,62 +878,17 @@ fn setup_key_bindings(wm: &WindowManager, ipc: &Ipc, switcher: &WindowSwitcher) 
         profile.set(!profile.get());
         COMPOSITOR.debug.enable_profile(profile.get());
     });
-    let damage_blink = Rc::new(std::cell::Cell::new(false));
-    COMPOSITOR
-        .key
-        .bind("damage-blink", "Super+Shift+D", move || {
-            damage_blink.set(!damage_blink.get());
-            COMPOSITOR.debug.set_damage_blink(damage_blink.get());
-        });
+    sync_desktop_keys
 }
 
 fn setup_outputs_and_input() {
-    COMPOSITOR.output.configure(|context| {
-        let mut display = BTreeMap::new();
-        let mut edp = OutputConfig::extend(1.8);
-        edp.transform = Some(shojiwm_rs::compositor::OutputTransform::Normal);
-        display.insert("eDP-1".to_owned(), Some(edp));
-        display.insert("eDP-2".to_owned(), Some(OutputConfig::extend(1.8)));
-        display.insert("HDMI-A-1".to_owned(), Some(OutputConfig::extend(1.5)));
-        display.insert("DP-1".to_owned(), Some(OutputConfig::extend(1.5)));
-        display.insert("DP-4".to_owned(), Some(OutputConfig::extend(1.5)));
-        display.insert("DP-2".to_owned(), Some(OutputConfig::extend(1.6)));
-        let docked = context
-            .connected
-            .iter()
-            .any(|output| output.name == "HDMI-A-1");
-        if docked {
-            display.insert("eDP-1".to_owned(), Some(OutputConfig::disabled()));
-            display.insert("eDP-2".to_owned(), Some(OutputConfig::disabled()));
-        }
-        display
-    });
+    // Both come from minka-settings.json, which MinkaConf writes.
+    displays::configure_displays();
 
     COMPOSITOR
         .input
         .configure(|input: &mut RuntimeInputConfig, _devices| {
-            input.global = Some(RuntimeInputDeviceConfig {
-                touchpad: Some(RuntimeTouchpadInputConfig {
-                    tap_to_click: Some(true),
-                    natural_scroll: Some(true),
-                    scroll_method: Some(RuntimeInputScrollMethod::TwoFinger),
-                    disable_while_typing: Some(true),
-                    scroll_factor: Some(0.3),
-                    ..Default::default()
-                }),
-                pointer: Some(RuntimePointerInputConfig {
-                    pointer_accel: Some(0.0),
-                    accel_profile: Some(RuntimeInputAccelProfile::Flat),
-                    motion_space: Some(RuntimeInputMotionSpace::Logical),
-                    ..Default::default()
-                }),
-                keyboard: Some(RuntimeKeyboardInputConfig {
-                    options: Some("caps:ctrl_modifier".into()),
-                    repeat_rate: Some(60),
-                    repeat_delay: Some(250),
-                    ..Default::default()
-                }),
-            });
+            input.global = global_input();
             input.device.insert(
                 "Razer Razer Blade Keyboard".into(),
                 Some(RuntimeInputDeviceConfig {
@@ -800,8 +922,7 @@ fn backdrop_blur(switcher: &WindowSwitcher) -> Effect {
 }
 
 /// Where a (non-fullscreen) window sits in the stack; higher is on top.
-fn window_z_index(wm: &WindowManager, window: Window) -> i32 {
-    let stack_z_index = wm.window_z_index(window).get();
+fn window_z_index(stack_z_index: i32, window: Window) -> i32 {
     if !window.state(&WINDOW_STATE_WORKSPACE_TILED).get() {
         return stack_z_index;
     }
@@ -852,6 +973,7 @@ fn setup_effects(switcher: &WindowSwitcher) {
             // shape from its alpha.
             Some("liquid-island-qs" | "shoji-bar-3") => SurfaceEffects::behind(island.clone()),
             Some("no_blur") => SurfaceEffects::none(),
+            _ if !wants_layer_blur(layer) => SurfaceEffects::none(),
             _ => SurfaceEffects::behind(layer_blur_mask.clone()),
         });
 
@@ -890,7 +1012,7 @@ fn setup_effects(switcher: &WindowSwitcher) {
     });
 }
 
-fn setup_events(wm: &WindowManager, ipc: &Ipc) {
+fn setup_events(wm: &WindowManager, ipc: &Ipc, drag_tabs: &DragTabs) {
     let on = |f: fn(&mut window_manager::HybridWindowManager, Window), broadcast: bool| {
         let ipc = ipc.clone();
         move |window: Window| {
@@ -915,6 +1037,8 @@ fn setup_events(wm: &WindowManager, ipc: &Ipc) {
     COMPOSITOR
         .event
         .on_close(on(|wm, window| wm.on_close(window), true));
+    drag_tabs.forget_closed_windows();
+    ipc.broadcast_title_changes();
 
     {
         let ipc = ipc.clone();
@@ -925,17 +1049,20 @@ fn setup_events(wm: &WindowManager, ipc: &Ipc) {
                     wm.record_focus(window);
                 }
             });
-            if focused {
-                ipc.schedule_workspace_broadcast();
-            }
+            // On loss of focus too: when the unfocus lands in a later turn
+            // than the gain, a gain-only broadcast snapshots BOTH windows as
+            // focused and nothing ever corrects it, so the dock and bar keep
+            // highlighting the previously focused window.
+            ipc.schedule_workspace_broadcast();
         });
     }
 
     {
-        let ipc = ipc.clone();
+        let (ipc, drag_tabs) = (ipc.clone(), drag_tabs.clone());
         COMPOSITOR
             .event
-            .on_pointer_move(move |event: &PointerMoveEventSnapshot| {
+            .on_pointer_move_async(move |event: &PointerMoveEventSnapshot| {
+                drag_tabs.pointer_moved(event);
                 ipc.wm.with(|wm| wm.on_pointer_move(event));
                 // Dock proximity: only the monitor under the pointer can be
                 // "inside"; the others report leave.
@@ -982,25 +1109,44 @@ fn setup_events(wm: &WindowManager, ipc: &Ipc) {
         }));
     }
 
-    let wm_event = wm.clone();
+    let ipc_event = ipc.clone();
     COMPOSITOR.event.on_window_resize(move |window, event| {
-        wm_event.with(|wm| wm.on_window_resize(window, event))
+        ipc_event.wm.with(|wm| wm.on_window_resize(window, event));
+        ipc_event.schedule_rects_broadcast();
     });
-    let wm_event = wm.clone();
-    COMPOSITOR
-        .event
-        .on_window_move(move |window, event| wm_event.with(|wm| wm.on_window_move(window, event)));
-    let wm_event = wm.clone();
+    let ipc_event = ipc.clone();
+    COMPOSITOR.event.on_window_move(move |window, event| {
+        ipc_event.wm.with(|wm| wm.on_window_move(window, event));
+        ipc_event.schedule_rects_broadcast();
+        // A drag can hand the window to another monitor's workspace; without
+        // a broadcast the dock keeps listing it on the old output until some
+        // unrelated event refreshes the view.
+        if matches!(
+            event.phase,
+            WindowMovePhaseSnapshot::End | WindowMovePhaseSnapshot::Cancel
+        ) {
+            ipc_event.schedule_workspace_broadcast();
+        }
+    });
+    // The view carries maximized and minimized per window (the bar's window
+    // controls draw from it), so a change of either broadcasts.
+    let ipc_event = ipc.clone();
     COMPOSITOR
         .event
         .on_window_maximize_request(move |window, event| {
-            wm_event.with(|wm| wm.on_window_maximize_request(window, event))
+            ipc_event
+                .wm
+                .with(|wm| wm.on_window_maximize_request(window, event));
+            ipc_event.schedule_workspace_broadcast();
         });
-    let wm_event = wm.clone();
+    let ipc_event = ipc.clone();
     COMPOSITOR
         .event
         .on_window_minimize_request(move |window, event| {
-            wm_event.with(|wm| wm.on_window_minimize_request(window, event))
+            ipc_event
+                .wm
+                .with(|wm| wm.on_window_minimize_request(window, event));
+            ipc_event.schedule_workspace_broadcast();
         });
     let wm_event = wm.clone();
     COMPOSITOR
@@ -1018,16 +1164,18 @@ fn setup_events(wm: &WindowManager, ipc: &Ipc) {
         });
 }
 
-/// `COMPOSITOR.window.composition`: frame, titlebar and placement.
-fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
+/// `COMPOSITOR.window.composition`: frame, drag tabs and placement.
+fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher, drag_tabs: &DragTabs) {
     let wm = wm.clone();
     let switcher = switcher.clone();
+    let drag_tabs = drag_tabs.clone();
     COMPOSITOR.window.composition(move |window| {
         // Read in the body on purpose: these switch the whole structure, so a
         // change re-runs this function (like the TSX version).
         let decoration = window.decoration().get();
         let use_client_decoration = uses_client_decoration(&decoration);
         let fullscreen = window.state(&WINDOW_STATE_FULLSCREEN).get();
+        let maximized = window.state(&WINDOW_STATE_MAXIMIZED).get();
         let is_terminal = matches!(window.app_id().get().as_deref(), Some("kitty" | "ghostty"));
 
         let rect = window.state(&WINDOW_STATE_RECT);
@@ -1041,19 +1189,13 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
         });
         let force_rect_size =
             memo(move || window.is_resizable().get() && !window.is_transient().get());
-        // Clients draw square corners and no shadow of their own while tiled. Not for floating
-        // windows: GTK 4 remembers a window's size only untiled.
-        let tiled = {
-            let tile = window.state(&WINDOW_STATE_TILED);
-            let snap_zone = window.state(&WINDOW_STATE_SNAP_ZONE);
-            let maximized = window.state(&WINDOW_STATE_MAXIMIZED);
-            memo(move || tile.get() || snap_zone.get().is_some() || maximized.get() || fullscreen)
+        // Read fallibly: a window's stack slot is dropped as it closes, and a
+        // last recompute can still come in the same turn.
+        let stack_z_index = {
+            let slot = wm.window_z_index(window);
+            memo(move || slot.try_with(|z_index| *z_index).unwrap_or(0))
         };
-
-        let z_index = {
-            let wm = wm.clone();
-            memo(move || window_z_index(&wm, window))
-        };
+        let z_index = memo(move || window_z_index(stack_z_index.get(), window));
         let minimize_visual_idle = window.state(&WINDOW_STATE_MINIMIZE_VISUAL_IDLE);
         let workspace_visible = window.state(&WINDOW_STATE_WORKSPACE_VISIBLE);
         let tile_dragging = window.state(&WINDOW_STATE_TILE_DRAGGING);
@@ -1066,33 +1208,42 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
             .visible_outputs(window.state(&WINDOW_STATE_VISIBLE_OUTPUTS))
             .opacity(window.state(&WINDOW_STATE_WORKSPACE_OPACITY))
             .force_rect_size(force_rect_size)
-            .tiled(tiled)
+            // Clients draw square corners and no shadow of their own.
+            .tiled(true)
             .idle(inactive)
             .interactive(inactive.map(|inactive| !inactive));
 
         // Fullscreen: no chrome at all, so the tty backend can scan the
-        // client buffer out directly. Tearing only happens on that direct
-        // scanout path while the client outruns the refresh rate (games).
+        // client buffer out directly. No tearing: since 1/9/2026 direct
+        // scanout engages in ordinary use, and the TV at 60 Hz is easy to
+        // outrun, so it tore visibly. Turn it on per app if wanted.
         if fullscreen {
+            drag_tabs.hide(window);
             return managed
                 .z_index(FULLSCREEN_Z_INDEX)
-                .allow_tearing(true)
+                .allow_tearing(false)
                 .child(ClientWindow::new());
         }
 
+        // Proustite's red and redDim.
         let border_color = window.is_focused().map(|focused| {
             if *focused {
-                hex("#d7ba7d")
+                hex("#e0263c")
             } else {
-                hex("#4f5666")
+                hex("#8f1e2d")
             }
         });
+        // A maximized window with its own decorations fills the output: a
+        // border, corners and a shadow would only inset its client area.
+        let bare = memo(move || use_client_decoration && window.is_maximized().get());
         // A soft drop shadow under the frame; the focused window floats a bit
         // higher. The window selected in the window switcher glows white
         // instead (it fits in the switcher's texture margin).
         let selected_window_id = switcher.selected_window_id();
         let window_shadow = memo(move || {
-            if selected_window_id.with(|id| id.as_deref() == Some(&*window.id())) {
+            if bare.get() {
+                Vec::new()
+            } else if selected_window_id.with(|id| id.as_deref() == Some(&*window.id())) {
                 vec![BoxShadow {
                     spread: 4.0,
                     ..shadow(0.0, 0.0, 28.0, hex("#ffffffd0"))
@@ -1110,11 +1261,12 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
             }
         });
         let frame = |radius: f64| {
+            let width = move || if bare.get() { 0.0 } else { WINDOW_BORDER_PX };
             WindowBorder::new()
                 .style(
                     Style::new()
-                        .border(WINDOW_BORDER_PX, border_color)
-                        .border_radius(radius)
+                        .border_all(memo(move || Border::new(width(), border_color.get())))
+                        .border_radius(memo(move || if bare.get() { 0.0 } else { radius }))
                         .box_shadow(window_shadow)
                         .background(hex("#10131900"))
                         .padding(0.0),
@@ -1122,115 +1274,49 @@ fn setup_composition(wm: &WindowManager, switcher: &WindowSwitcher) {
                 .resize_hit_area(8, 14)
         };
 
-        // Client-side decorations: just the border, no tighter inside than libadwaita's corners
-        // (15), or a gap shows between the two.
+        // Client-side decorations: just the border.
         if use_client_decoration {
+            drag_tabs.hide(window);
             return managed
                 .z_index(z_index)
-                .child(frame(17.0).child(ClientWindow::new()));
+                .child(frame(WINDOW_CORNER_RADIUS).child(ClientWindow::new()));
         }
 
         // No backdrop effects while the window switcher shows the windows as
         // textures: there is nothing under a window there to blur. Read here
         // on purpose: it switches the structure.
         let blur_suspended = switcher.blur_suspended().get();
-        managed
-            .z_index(z_index)
-            .child(frame(10.0).child(Flex::row().child(decorated_contents(
-                window,
-                is_terminal,
-                (!blur_suspended).then_some(&switcher),
-            ))))
-    });
-}
+        let contents = Flex::row().child(decorated_contents(
+            is_terminal,
+            (!blur_suspended).then_some(&switcher),
+        ));
 
-/// The title bar's button size, padding and gap. `titlebar_button_at` finds
-/// the buttons with the same numbers, so change them here.
-const TITLEBAR_BUTTON_SIZE: f64 = 16.0;
-const TITLEBAR_PADDING_X: f64 = 8.0;
-const TITLEBAR_GAP: f64 = 8.0;
-
-/// The title bar button at `(x, y)`, logical px from the top-left corner of
-/// `window.rect()` (the frame: border, then the title bar). From the right:
-/// close, maximize, minimize. Each button takes the whole title bar height
-/// and half the gap on both sides, so a scaled-down card still has a usable
-/// target.
-fn titlebar_button_at(window: Window, x: f64, y: f64) -> Option<TitlebarButton> {
-    if window.state(&WINDOW_STATE_FULLSCREEN).get_untracked()
-        || uses_client_decoration(&window.decoration().get_untracked())
-    {
-        return None;
-    }
-    titlebar_button_in(window.rect().width, x, y)
-}
-
-/// [`titlebar_button_at`] for a server-decorated frame `frame_width` wide.
-fn titlebar_button_in(frame_width: f64, x: f64, y: f64) -> Option<TitlebarButton> {
-    if !(WINDOW_BORDER_PX..=WINDOW_BORDER_PX + TITLEBAR_HEIGHT).contains(&y) {
-        return None;
-    }
-    let buttons = [
-        TitlebarButton::Close,
-        TitlebarButton::Maximize,
-        TitlebarButton::Minimize,
-    ];
-    let pitch = TITLEBAR_BUTTON_SIZE + TITLEBAR_GAP;
-    let right = frame_width - WINDOW_BORDER_PX - TITLEBAR_PADDING_X;
-    buttons.into_iter().enumerate().find_map(|(index, button)| {
-        let center = right - TITLEBAR_BUTTON_SIZE / 2.0 - index as f64 * pitch;
-        ((x - center).abs() <= pitch / 2.0).then_some(button)
-    })
-}
-
-/// Titlebar and client area of a server-side decorated window. Without
-/// `blur` (the window switcher is open) there are no backdrop effects.
-fn decorated_contents(window: Window, is_terminal: bool, blur: Option<&WindowSwitcher>) -> Element {
-    let titlebar_background = window.is_focused().map(|focused| {
-        if *focused {
-            hex("#1f243080")
-        } else {
-            hex("#2a2f3a80")
+        // Maximized: no chrome at all, edge to edge in the usable area.
+        // Without the halo a maximized window cannot be dragged by the
+        // pointer; unmaximize re-centres it, so it can never get stuck.
+        if maximized {
+            drag_tabs.hide(window);
+            return managed.z_index(stack_z_index).child(contents);
         }
-    });
-    let title_color = window.is_focused().map(|focused| {
-        if *focused {
-            hex("#f5f7fa")
-        } else {
-            hex("#c9d1d9")
-        }
-    });
-    let titlebar_style = Style::new()
-        .height(TITLEBAR_HEIGHT)
-        .padding_x(TITLEBAR_PADDING_X)
-        .gap(TITLEBAR_GAP)
-        .align_items(AlignItems::Center)
-        .background(titlebar_background);
 
-    let titlebar_children = || {
-        vec![
-            AppIcon::new().style(Style::new().size(16.0, 16.0)),
-            Label::new(window.title()).style(
-                Style::new()
-                    .color(title_color)
-                    .fonts(["Noto Sans CJK JP", "Noto Color Emoji"])
-                    .font_size(13.0)
-                    .font_weight(600)
-                    .flex_grow(1.0)
-                    .flex_shrink(1.0)
-                    .min_width(0.0),
-            ),
-            minimize_button(window),
-            maximize_button(window),
-            close_button(window),
-        ]
-    };
+        managed.z_index(z_index).child(drag_tabs.around(
+            window,
+            managed_rect,
+            frame(WINDOW_CORNER_RADIUS).child(contents),
+        ))
+    });
+}
 
+/// Window corner rounding. The drag tabs keep their travel to the flat part
+/// of each edge, between the corner arcs.
+const WINDOW_CORNER_RADIUS: f64 = 10.0;
+
+/// Client area of a server-side decorated window. Without `blur` (the window
+/// switcher is open) there are no backdrop effects.
+fn decorated_contents(is_terminal: bool, blur: Option<&WindowSwitcher>) -> Element {
     if is_terminal {
-        let titlebar = Flex::row()
-            .style(titlebar_style)
-            .children(titlebar_children());
         let Some(switcher) = blur else {
-            return Flex::column().child(titlebar).child(ClientWindow::new());
+            return ClientWindow::new();
         };
         // Terminals are translucent: the whole window sits on liquid glass.
         let background = Effect::new(backdrop_source())
@@ -1250,171 +1336,10 @@ fn decorated_contents(window: Window, is_terminal: bool, blur: Option<&WindowSwi
             .stage(backdrop_fade(switcher));
         return ShaderEffect::new(background)
             .direction(Direction::Column)
-            .child(titlebar)
             .child(ClientWindow::new());
     }
 
-    let titlebar = match blur {
-        Some(switcher) => ShaderEffect::new(backdrop_blur(switcher))
-            .direction(Direction::Row)
-            .style(titlebar_style)
-            .children(titlebar_children()),
-        None => Flex::row()
-            .style(titlebar_style)
-            .children(titlebar_children()),
-    };
-    Flex::column().child(titlebar).child(ClientWindow::new())
-}
-
-/// How long the pointer has to rest on a title bar button before its tooltip shows.
-const TOOLTIP_DELAY_MS: f64 = 500.0;
-
-/// A small label under a title bar button, drawn above every window. It
-/// opens once the pointer has rested on the button for [`TOOLTIP_DELAY_MS`]
-/// and closes as soon as it leaves.
-fn titlebar_tooltip(text: impl Into<Prop<String>>) -> Element {
-    Popup::new()
-        .trigger(PopupTrigger::hover(TOOLTIP_DELAY_MS, 0.0))
-        .placement(PopupPlacement::Bottom)
-        .offset(8.0)
-        .child(
-            Flex::column()
-                .style(
-                    Style::new()
-                        .background(hex("#1f2430e6"))
-                        .border_radius(6.0)
-                        .padding_x(8.0)
-                        .padding_y(4.0)
-                        .border(1.0, hex("#ffffff1f"))
-                        .box_shadow(shadow(0.0, 4.0, 12.0, hex("#00000070"))),
-                )
-                .child(
-                    Label::new(text).style(
-                        Style::new()
-                            .color(hex("#e6e9ef"))
-                            .fonts(["Noto Sans CJK JP", "Noto Color Emoji"])
-                            .font_size(12.0),
-                    ),
-                ),
-        )
-}
-
-/// A round titlebar button whose icon appears while hovered.
-fn title_button(
-    hover_border: Memo<Color>,
-    hover: Signal<bool>,
-    icon: impl Fn() -> Option<Element> + 'static,
-    tooltip: impl Fn() -> Option<Element> + 'static,
-    on_click: impl Fn() + 'static,
-) -> Element {
-    Flex::column()
-        .style(Style::new().relative().flex_shrink(0.0))
-        .child(
-            Button::new()
-                .on_hover_change(move |value| hover.set(value))
-                .on_click(on_click)
-                .style(
-                    Style::new()
-                        .size(TITLEBAR_BUTTON_SIZE, TITLEBAR_BUTTON_SIZE)
-                        .border_radius(8.0)
-                        .background(hex("#FFFFFF20"))
-                        .border(1.0, hover_border),
-                ),
-        )
-        .child_dyn(icon)
-        .child_dyn(tooltip)
-}
-
-fn button_icon(src: impl Into<Prop<String>>) -> Element {
-    Image::new(src).style(
-        Style::new()
-            .size(TITLEBAR_BUTTON_SIZE, TITLEBAR_BUTTON_SIZE)
-            .absolute()
-            .z_index(1)
-            .pointer_events_none(),
-    )
-}
-
-fn close_button(window: Window) -> Element {
-    let hover = signal(false);
-    let border = hover.map(|hover| {
-        if *hover {
-            hex("#00000000")
-        } else {
-            hex("#F0808030")
-        }
-    });
-    title_button(
-        border,
-        hover,
-        move || hover.get().then(|| button_icon("./icons/x.svg")),
-        || None,
-        move || window.close(),
-    )
-}
-
-fn maximize_button(window: Window) -> Element {
-    let hover = signal(false);
-    let border = memo(move || {
-        if !window.is_resizable().get() || hover.get() {
-            hex("#00000000")
-        } else {
-            hex("#00BFFF30")
-        }
-    });
-    let should_hover = memo(move || hover.get() && window.is_resizable().get());
-    title_button(
-        border,
-        hover,
-        move || {
-            should_hover.get().then(|| {
-                button_icon(window.is_maximized().map(|maximized| {
-                    if *maximized {
-                        "./icons/minimize-2.svg"
-                    } else {
-                        "./icons/maximize-2.svg"
-                    }
-                }))
-            })
-        },
-        move || {
-            window.is_resizable().get().then(|| {
-                titlebar_tooltip(
-                    window.is_maximized().map(|maximized| {
-                        if *maximized { "Restore" } else { "Maximize" }.to_string()
-                    }),
-                )
-            })
-        },
-        move || {
-            if !window.is_resizable().get_untracked() {
-                return;
-            }
-            if window.is_maximized().get_untracked() {
-                window.unmaximize();
-            } else {
-                window.maximize();
-            }
-        },
-    )
-}
-
-fn minimize_button(window: Window) -> Element {
-    let hover = signal(false);
-    let border = hover.map(|hover| {
-        if *hover {
-            hex("#00000000")
-        } else {
-            hex("#F8FF7530")
-        }
-    });
-    title_button(
-        border,
-        hover,
-        move || hover.get().then(|| button_icon("./icons/minus.svg")),
-        || Some(titlebar_tooltip("Minimize")),
-        move || window.minimize(),
-    )
+    ClientWindow::new()
 }
 
 #[cfg(test)]
@@ -1435,7 +1360,7 @@ mod tests {
 
     use super::*;
 
-    fn output(name: &str, x: i32) -> WaylandOutputSnapshot {
+    pub(crate) fn output(name: &str, x: i32) -> WaylandOutputSnapshot {
         WaylandOutputSnapshot {
             name: name.into(),
             description: None,
@@ -1508,6 +1433,8 @@ mod tests {
             std::env::set_var("XDG_RUNTIME_DIR", &dir);
             std::env::set_var("WAYLAND_DISPLAY", "test-display");
         }
+        // Never written: the default settings, desktops on.
+        settings::read_from_for_tests(dir.join("minka-settings.json"));
         let args = CommonArgs::parse(&[], &[]);
         let launcher = ConfigBuilder::new(setup).asset_root(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1551,7 +1478,8 @@ mod tests {
             .evaluate_window(&window("w1", true), now as u64)
             .unwrap();
         let rect = evaluation.managed_window.rect.expect("managed rect");
-        assert_eq!(rect.width, 800.0 + WINDOW_BORDER_PX * 2.0);
+        let chrome = EDGE_DRAG_HALO_PX + WINDOW_BORDER_PX;
+        assert_eq!(rect.width, 800.0 + chrome * 2.0);
         assert_eq!(rect.x, (1920.0 - rect.width) / 2.0);
         assert!(
             evaluation
@@ -1597,26 +1525,6 @@ mod tests {
         );
         assert!(second.x > first.x, "{first:?} {second:?}");
 
-        // Half of the screen each, the gap between them included.
-        assert!(
-            runtime
-                .invoke_key_binding("tile-halve", now as u64)
-                .unwrap()
-                .invoked
-        );
-        settle(&mut runtime, &mut now, &["w1", "w2"]);
-        let [first, second] = ["w1", "w2"].map(|id| {
-            runtime
-                .evaluate_cached_window(id, None, now as u64, true)
-                .unwrap()
-                .managed_window
-                .rect
-                .unwrap()
-        });
-        let half = (1920.0 - 24.0 - 12.0) / 2.0;
-        assert_eq!((first.x, first.width), (12.0, half));
-        assert_eq!((second.x, second.width), (12.0 + half + 12.0, half));
-
         // Keyboard navigation and workspace switching run without trouble.
         for binding in [
             "tile-focus-left",
@@ -1624,7 +1532,6 @@ mod tests {
             "tile-focus-left-or-monitor",
             "tile-focus-right-or-monitor",
             "tile-move-left",
-            "tile-move-right-or-monitor",
             "workspace-next",
             "workspace-prev",
         ] {
@@ -1645,112 +1552,133 @@ mod tests {
         settle(&mut runtime, &mut now, &["w1"]);
     }
 
+    fn collect<'a>(
+        node: &'a shojiwm_rs::ssd::DecorationNode,
+        out: &mut Vec<&'a shojiwm_rs::ssd::DecorationNode>,
+    ) {
+        out.push(node);
+        for child in &node.children {
+            collect(child, out);
+        }
+    }
+
     #[test]
     fn decoration_reacts_to_focus() {
         let mut runtime = start();
         let focused = runtime.evaluate_window(&window("w1", true), 1).unwrap();
         let unfocused = runtime.evaluate_window(&window("w1", false), 2).unwrap();
-        let border = |node: &shojiwm_rs::ssd::DecorationNode| node.style.border.unwrap().color;
-        assert_eq!(border(&focused.node), hex("#d7ba7d"));
-        assert_eq!(border(&unfocused.node), hex("#4f5666"));
-    }
-
-    #[test]
-    fn titlebar_buttons_are_found_from_the_right() {
-        let width = 800.0;
-        let y = WINDOW_BORDER_PX + TITLEBAR_HEIGHT / 2.0;
-        let right = width - WINDOW_BORDER_PX - TITLEBAR_PADDING_X;
-        let center = |index: f64| {
-            right - TITLEBAR_BUTTON_SIZE / 2.0 - index * (TITLEBAR_BUTTON_SIZE + TITLEBAR_GAP)
-        };
-        assert_eq!(
-            titlebar_button_in(width, center(0.0), y),
-            Some(TitlebarButton::Close)
-        );
-        assert_eq!(
-            titlebar_button_in(width, center(1.0), y),
-            Some(TitlebarButton::Maximize)
-        );
-        assert_eq!(
-            titlebar_button_in(width, center(2.0), y),
-            Some(TitlebarButton::Minimize)
-        );
-        // The title, and the client area below the title bar, are no buttons.
-        assert_eq!(titlebar_button_in(width, center(4.0), y), None);
-        assert_eq!(
-            titlebar_button_in(width, center(0.0), WINDOW_BORDER_PX + TITLEBAR_HEIGHT + 1.0),
-            None
-        );
-    }
-
-    #[test]
-    fn title_button_tooltips_wait_for_a_resting_hover() {
-        use shojiwm_rs::ssd::{DecorationNode, DecorationNodeKind};
-
-        fn collect<'a>(node: &'a DecorationNode, out: &mut Vec<&'a DecorationNode>) {
-            out.push(node);
-            for child in &node.children {
-                collect(child, out);
-            }
-        }
-        fn popups(node: &DecorationNode) -> Vec<bool> {
+        // The window border, inside the drag halo.
+        let border = |node: &shojiwm_rs::ssd::DecorationNode| {
             let mut nodes = Vec::new();
             collect(node, &mut nodes);
             nodes
                 .iter()
-                .filter_map(|node| match &node.kind {
-                    DecorationNodeKind::Popup(popup) => Some(popup.open),
-                    _ => None,
-                })
+                .find_map(|node| node.style.border)
+                .expect("a bordered node")
+                .color
+        };
+        assert_eq!(border(&focused.node), hex("#e0263c"));
+        assert_eq!(border(&unfocused.node), hex("#8f1e2d"));
+    }
+
+    #[test]
+    fn hovering_the_halo_reveals_that_edges_drag_tab() {
+        use shojiwm_rs::ssd::{DecorationNode, DecorationNodeKind};
+
+        // Visibility of the four drag tabs: top, bottom, left, right.
+        fn tabs(node: &DecorationNode) -> Vec<bool> {
+            let mut nodes = Vec::new();
+            collect(node, &mut nodes);
+            nodes
+                .iter()
+                .filter(|node| matches!(node.kind, DecorationNodeKind::Image(_)))
+                .map(|node| node.style.visible.unwrap_or(true))
                 .collect()
         }
-        let opened = |cached: &shojiwm_rs::ssd::DecorationCachedEvaluationResult| {
-            cached
-                .node_patches
-                .iter()
-                .filter_map(|patch| patch.replacement_node())
-                .chain(cached.node.as_ref())
-                .any(|node| popups(node).contains(&true))
-        };
 
         let mut runtime = start();
-        let evaluation = runtime.evaluate_window(&window("w1", true), 1000).unwrap();
-        // Minimize and maximize carry a closed tooltip, close has none.
-        assert_eq!(popups(&evaluation.node), [false, false]);
+        let snapshot = window("w1", true);
+        let evaluation = runtime.evaluate_window(&snapshot, 1000).unwrap();
+        assert_eq!(tabs(&evaluation.node), [false; 4]);
         let mut nodes = Vec::new();
         collect(&evaluation.node, &mut nodes);
-        // The compositor reports the pointer on the minimize button as
-        // interest in its tooltip.
-        let minimize = nodes
+        // The four hover strips of the halo, in the same order.
+        let strips: Vec<_> = nodes
             .iter()
-            .find(|node| matches!(node.kind, DecorationNodeKind::Popup(_)))
-            .and_then(|node| node.interaction.popup.as_ref()?.interest_change.clone())
-            .expect("minimize tooltip interest handler");
+            .filter_map(|node| node.interaction.hover_change.clone())
+            .collect();
+        assert_eq!(strips.len(), 4, "one hover strip per edge");
 
         runtime
-            .invoke_handler("w1", &minimize.true_handler, 1000)
+            .invoke_handler("w1", &strips[2].true_handler, 1000)
             .unwrap();
-        for now in [1000, 1200, 1490] {
-            runtime.scheduler_tick(now as f64).unwrap();
-            let cached = runtime
-                .evaluate_cached_window("w1", None, now, false)
-                .unwrap();
-            assert!(!opened(&cached), "the tooltip opened early at {now} ms");
-        }
-        runtime.scheduler_tick(1500.0).unwrap();
-        let cached = runtime
-            .evaluate_cached_window("w1", None, 1500, false)
-            .unwrap();
-        assert!(opened(&cached), "the tooltip opens after a resting hover");
+        let hovered = runtime.evaluate_window(&snapshot, 1010).unwrap();
+        assert_eq!(
+            tabs(&hovered.node),
+            [false, false, true, false],
+            "only the left tab shows"
+        );
 
-        // Leaving closes it again.
         runtime
-            .invoke_handler("w1", &minimize.false_handler, 1600)
+            .invoke_handler("w1", &strips[2].false_handler, 1020)
             .unwrap();
-        let cached = runtime
-            .evaluate_cached_window("w1", None, 1600, false)
+        let left = runtime.evaluate_window(&snapshot, 1030).unwrap();
+        assert_eq!(
+            tabs(&left.node),
+            [false; 4],
+            "leaving the strip hides the tab"
+        );
+
+        // A recompose (here the app id changing) keeps the hover: the
+        // compositor sends no new hover-enter for a strip never left.
+        runtime
+            .invoke_handler("w1", &strips[0].true_handler, 1040)
             .unwrap();
-        assert!(!opened(&cached));
+        let renamed = WaylandWindowSnapshot {
+            app_id: Some("org.example.Renamed".into()),
+            ..snapshot.clone()
+        };
+        let recomposed = runtime.evaluate_window(&renamed, 1050).unwrap();
+        assert_eq!(
+            tabs(&recomposed.node),
+            [true, false, false, false],
+            "the top tab stays"
+        );
+
+        // A branch without the halo drops it, so it does not come back with it.
+        let maximized = WaylandWindowSnapshot {
+            is_maximized: true,
+            ..renamed.clone()
+        };
+        runtime
+            .window_maximize_request(
+                &maximized,
+                &shojiwm_rs::ssd::WindowMaximizeRequestEventSnapshot {
+                    maximized: true,
+                    source: shojiwm_rs::ssd::WindowStateRequestSourceSnapshot::ClientCsd,
+                    timestamp: 1060,
+                },
+                1060,
+            )
+            .unwrap();
+        runtime.evaluate_window(&maximized, 1070).unwrap();
+        runtime
+            .window_maximize_request(
+                &renamed,
+                &shojiwm_rs::ssd::WindowMaximizeRequestEventSnapshot {
+                    maximized: false,
+                    source: shojiwm_rs::ssd::WindowStateRequestSourceSnapshot::ClientCsd,
+                    timestamp: 1080,
+                },
+                1080,
+            )
+            .unwrap();
+        let restored = runtime.evaluate_window(&renamed, 1090).unwrap();
+        assert_eq!(
+            tabs(&restored.node),
+            [false; 4],
+            "no stale tab after maximize"
+        );
     }
 
     /// The drag card: the badge follows the action, and a refused drop flies
