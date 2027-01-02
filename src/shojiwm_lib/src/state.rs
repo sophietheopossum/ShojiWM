@@ -160,6 +160,27 @@ fn runtime_dirty_debug_enabled() -> bool {
     })
 }
 
+/// A frame the tty backend is rendering, from the runtime tick and the
+/// decoration refreshes at its start, which it draws (`open`), to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FramePreparation {
+    pub output: String,
+    pub open: bool,
+    /// A change was left to this frame instead of asking for another one: if
+    /// the frame does not get drawn, the output still needs one.
+    pub changes_left: bool,
+}
+
+impl FramePreparation {
+    /// Whether this frame draws a change shown on `output`, which then needs
+    /// no frame of its own.
+    pub fn takes_change(&mut self, output: &str) -> bool {
+        let takes = self.open && self.output == output;
+        self.changes_left |= takes;
+        takes
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedDamageRect {
     pub owner: String,
@@ -471,6 +492,7 @@ pub struct ShojiWM {
     /// Windows marked dirty while a decoration refresh pass runs (by a host
     /// message it drains, say): the pass must not clear them with the
     /// windows it processed earlier, or their changes are never refreshed.
+    /// Kept by the outermost pass when one runs inside another.
     pub runtime_dirty_marked_during_refresh: Option<std::collections::HashSet<String>>,
     pub runtime_managed_only_window_ids: std::collections::HashSet<String>,
     pub runtime_node_only_window_ids: std::collections::HashSet<String>,
@@ -507,6 +529,11 @@ pub struct ShojiWM {
     pub pending_output_redraws: std::collections::HashSet<String>,
     /// A redraw of every output is pending (`schedule_redraw`).
     pub redraw_all_outputs: bool,
+    /// The frame the tty backend is rendering (`schedule_window_redraw`).
+    pub frame_in_preparation: Option<FramePreparation>,
+    /// The windows each output's last frame drew from its own stack, so a
+    /// window that leaves an output still redraws it once.
+    pub output_drawn_windows: HashMap<String, Vec<Window>>,
     /// Per-output frame pacing from the config (`COMPOSITOR.rendering.framePacing`).
     pub frame_pacing: crate::frame_pacing::FramePacingConfig,
     pub runtime_animation_outputs: std::collections::HashSet<String>,
@@ -909,7 +936,9 @@ impl ShojiWM {
             &smithay::input::pointer::MotionEvent {
                 location,
                 serial: SERIAL_COUNTER.next_serial(),
-                time: Duration::from(self.clock.now()).as_millis() as u32,
+                time: smithay::backend::input::InputTime::from_millis(
+                    Duration::from(self.clock.now()).as_millis() as u32,
+                ),
             },
         );
         pointer.frame(self);
@@ -1832,6 +1861,8 @@ impl ShojiWM {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let data_control_state =
             DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
+        // Both protocol generations share Smithay's seat selection. Modern
+        // clipboard clients (including Dux) use ext_data_control exclusively.
         let ext_data_control_state =
             ExtDataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
 
@@ -2066,6 +2097,8 @@ impl ShojiWM {
             runtime_schedule_last_timer_tick_ms: None,
             pending_output_redraws: Default::default(),
             redraw_all_outputs: false,
+            frame_in_preparation: None,
+            output_drawn_windows: HashMap::new(),
             frame_pacing: Default::default(),
             runtime_scheduler_kick_generation: 0,
             runtime_scheduler_kick_active: false,
@@ -2466,8 +2499,22 @@ impl ShojiWM {
         &mut self,
         event_loop: &EventLoop<'static, ShojiWM>,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let instance = reserve_embedded_satellite(Self::satellite_event_channel(event_loop)?)?;
+        self.export_satellite_display(&instance);
+        self.xwayland_satellite = Some(instance);
+        self.run_embedded_satellite();
+        Ok(())
+    }
+
+    /// A channel whose events (satellite ready or gone) reach
+    /// `handle_satellite_event` on the event loop.
+    fn satellite_event_channel(
+        event_loop: &EventLoop<'static, ShojiWM>,
+    ) -> Result<
+        smithay::reexports::calloop::channel::Sender<SatelliteEvent>,
+        Box<dyn std::error::Error>,
+    > {
         let (sender, receiver) = smithay::reexports::calloop::channel::channel();
-        let instance = reserve_embedded_satellite(sender)?;
         event_loop
             .handle()
             .insert_source(receiver, |event, _, state| {
@@ -2476,10 +2523,40 @@ impl ShojiWM {
                 }
             })
             .map_err(|error| error.error)?;
+        Ok(sender)
+    }
+
+    /// Start xwayland-satellite as a separate process, respawned by the event
+    /// loop whenever it exits.
+    fn start_external_satellite(
+        &mut self,
+        event_loop: &EventLoop<'static, ShojiWM>,
+        path: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let instance = spawn_external_satellite(path, Self::satellite_event_channel(event_loop)?)?;
         self.export_satellite_display(&instance);
+        info!(
+            display = %instance.display_name,
+            path = %path.display(),
+            "external xwayland-satellite started, DISPLAY exported"
+        );
         self.xwayland_satellite = Some(instance);
-        self.run_embedded_satellite();
         Ok(())
+    }
+
+    /// Respawn the external satellite process.
+    fn run_external_satellite(&mut self) {
+        let Some(external) = self
+            .xwayland_satellite
+            .as_mut()
+            .and_then(|instance| instance.external.as_mut())
+        else {
+            return;
+        };
+        if let Err(error) = external.start() {
+            warn!(?error, path = %external.path().display(), "failed to respawn xwayland-satellite");
+            self.schedule_satellite_restart();
+        }
     }
 
     /// Start (or restart) the embedded satellite's thread and connect it.
@@ -2525,8 +2602,7 @@ impl ShojiWM {
         let current = self
             .xwayland_satellite
             .as_ref()
-            .and_then(|instance| instance.embedded.as_ref())
-            .map(EmbeddedSatellite::generation);
+            .and_then(SatelliteInstance::generation);
         match event {
             SatelliteEvent::Ready {
                 generation,
@@ -2570,6 +2646,13 @@ impl ShojiWM {
                     self.give_up_embedded_satellite();
                 }
             }
+            SatelliteEvent::ProcessExited { generation, status } if Some(generation) == current => {
+                // Xwayland goes with it (its Wayland connection was to satellite), and
+                // X11 apps with Xwayland; a respawn on the same DISPLAY lets new ones
+                // start again without restarting the session.
+                warn!(generation, ?status, "external xwayland-satellite exited");
+                self.schedule_satellite_restart();
+            }
             event => debug!(
                 ?event,
                 "ignoring event from a previous xwayland-satellite run"
@@ -2592,19 +2675,29 @@ impl ShojiWM {
     }
 
     fn schedule_satellite_restart(&mut self) {
-        let Some(embedded) = self
-            .xwayland_satellite
-            .as_mut()
-            .and_then(|instance| instance.embedded.as_mut())
-        else {
+        let Some(instance) = self.xwayland_satellite.as_mut() else {
             return;
         };
-        let delay = embedded.next_restart_delay();
-        info!(?delay, "restarting embedded xwayland-satellite");
+        let (delay, external) = if let Some(embedded) = instance.embedded.as_mut() {
+            (embedded.next_restart_delay(), false)
+        } else if let Some(external) = instance.external.as_mut() {
+            (external.next_restart_delay(), true)
+        } else {
+            return;
+        };
+        info!(
+            ?delay,
+            mode = if external { "external" } else { "embedded" },
+            "restarting xwayland-satellite"
+        );
         if let Err(error) = self.loop_handle.insert_source(
             smithay::reexports::calloop::timer::Timer::from_duration(delay),
-            |_, _, state| {
-                state.run_embedded_satellite();
+            move |_, _, state| {
+                if external {
+                    state.run_external_satellite();
+                } else {
+                    state.run_embedded_satellite();
+                }
                 smithay::reexports::calloop::timer::TimeoutAction::Drop
             },
         ) {
@@ -2625,24 +2718,17 @@ impl ShojiWM {
                     "failed to start embedded xwayland-satellite, falling back to built-in XWayland"
                 ),
             },
-            Some(SatelliteMode::External(path)) => match spawn_external_satellite(&path) {
-                Ok(instance) => {
-                    self.export_satellite_display(&instance);
-                    info!(
-                        display = %instance.display_name,
-                        path = %path.display(),
-                        "external xwayland-satellite started, DISPLAY exported"
-                    );
-                    self.xwayland_satellite = Some(instance);
-                    return;
+            Some(SatelliteMode::External(path)) => {
+                match self.start_external_satellite(event_loop, &path) {
+                    Ok(()) => return,
+                    Err(error) => {
+                        warn!(
+                            ?error,
+                            "failed to start xwayland-satellite, falling back to built-in XWayland"
+                        );
+                    }
                 }
-                Err(error) => {
-                    warn!(
-                        ?error,
-                        "failed to start xwayland-satellite, falling back to built-in XWayland"
-                    );
-                }
-            },
+            }
             None => {}
         }
 
@@ -3006,9 +3092,97 @@ impl ShojiWM {
     }
 
     /// Render `output_name` on the next pass, without redrawing the others.
+    #[track_caller]
     pub fn schedule_output_redraw(&mut self, output_name: &str) {
+        if crate::frame_stats::debugging() {
+            crate::frame_stats::record_redraw_request(
+                std::panic::Location::caller(),
+                [output_name.to_owned()],
+            );
+        }
         self.pending_output_redraws.insert(output_name.to_owned());
         self.needs_redraw = true;
+    }
+
+    /// Render the outputs that draw `window`, now or in their last frame, after
+    /// a change of it, instead of every output: a wallpaper step on one output
+    /// used to render the others too, and the output whose frame was drawing
+    /// the step once more after it. Every output while that is not known.
+    #[track_caller]
+    pub fn schedule_window_redraw(&mut self, window: &Window) {
+        if !crate::perf_options::PerfOption::TargetedRedraw.enabled() {
+            return self.schedule_redraw();
+        }
+        match self.window_redraw_outputs(window) {
+            Some(outputs) => self.schedule_change_redraw(outputs),
+            None => self.schedule_redraw(),
+        }
+    }
+
+    /// Redraw `outputs` after a change, except the one whose frame is being
+    /// prepared: that frame draws the change (`FramePreparation`).
+    #[track_caller]
+    fn schedule_change_redraw(&mut self, outputs: Vec<String>) {
+        if !crate::perf_options::PerfOption::TargetedRedraw.enabled() {
+            return self.schedule_redraw();
+        }
+        for output in outputs {
+            if !self
+                .frame_in_preparation
+                .as_mut()
+                .is_some_and(|frame| frame.takes_change(&output))
+            {
+                self.schedule_output_redraw(&output);
+            }
+        }
+    }
+
+    /// The outputs that draw `window` now or drew it in their last frame: the
+    /// ones it overlaps, as the renderer picks them, and the ones whose
+    /// composition picks it by id. `None` for a window not evaluated yet (it
+    /// has no id) or drawn nowhere.
+    fn window_redraw_outputs(&self, window: &Window) -> Option<Vec<String>> {
+        let id = &self.window_decorations.get(window)?.snapshot.id;
+        let outputs = self
+            .space
+            .outputs()
+            .filter(|output| {
+                let name = output.name();
+                self.window_intersects_output(window, output)
+                    || self
+                        .output_drawn_windows
+                        .get(&name)
+                        .is_some_and(|windows| windows.contains(window))
+                    || self.composition_windows.get(&name).is_some_and(|ids| ids.contains(id))
+                    || self
+                        .output_compositions
+                        .get(&name)
+                        .is_some_and(|plan| plan.picks_window(id))
+            })
+            .map(Output::name)
+            .collect::<Vec<_>>();
+        (!outputs.is_empty()).then_some(outputs)
+    }
+
+    /// The outputs that draw the windows `ids` names (`window_redraw_outputs`);
+    /// `None` when one of them is not a known window (a closing one, say).
+    fn windows_redraw_outputs<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a String>,
+    ) -> Option<Vec<String>> {
+        let mut outputs = Vec::new();
+        for id in ids {
+            let window = self
+                .window_decorations
+                .iter()
+                .find_map(|(window, decoration)| (decoration.snapshot.id == *id).then_some(window))?;
+            for output in self.window_redraw_outputs(window)? {
+                if !outputs.contains(&output) {
+                    outputs.push(output);
+                }
+            }
+        }
+        (!outputs.is_empty()).then_some(outputs)
     }
 
     /// Whether rendered frames are currently ticking the runtime scheduler, in which case
@@ -3116,13 +3290,30 @@ impl ShojiWM {
                 // not force layer/popup effect evaluation every frame.
                 self.layer_effect_evaluation_cache.clear();
             }
+            // The outputs drawing the dirty windows; every output for anything else
+            // (layers, the runtime as a whole, a window it cannot place).
+            let redraw_outputs = (!tick.runtime_dirty
+                && tick.dirty_layer_ids.is_empty()
+                && tick.dirty_layer_node_ids.is_empty())
+            .then(|| {
+                self.windows_redraw_outputs(
+                    tick.dirty_window_ids
+                        .iter()
+                        .chain(&tick.dirty_managed_window_ids)
+                        .chain(tick.dirty_window_node_ids.keys()),
+                )
+            })
+            .flatten();
             self.mark_runtime_dirty_windows(
                 tick.dirty_window_ids,
                 tick.dirty_managed_window_ids,
                 &tick.dirty_window_node_ids,
             );
             self.request_tty_maintenance("runtime-scheduler-dirty");
-            self.schedule_redraw();
+            match redraw_outputs {
+                Some(outputs) => self.schedule_change_redraw(outputs),
+                None => self.schedule_redraw(),
+            }
         }
 
         self.drain_runtime_host_messages();
@@ -4122,6 +4313,7 @@ impl ShojiWM {
             self.hdr_cursor_caches.remove(&name);
             self.cursor_transform_caches.remove(&name);
             self.runtime_animation_outputs.remove(&name);
+            self.output_drawn_windows.remove(&name);
             self.layer_effect_evaluation_cache.remove(&name);
             self.popup_effect_evaluation_cache.remove(&name);
             self.session_lock_surfaces.remove(&name);
@@ -5653,8 +5845,13 @@ impl ShojiWM {
         self.full_damage_pending_outputs.remove(output_name) || self.force_full_damage
     }
 
+    /// `SHOJI_REDRAW_STATS` / `SHOJI_REDRAW_REASON_DEBUG` name the caller.
+    #[track_caller]
     pub fn schedule_redraw(&mut self) {
         let caller = std::panic::Location::caller();
+        if crate::frame_stats::debugging() {
+            crate::frame_stats::record_redraw_request(caller, self.space.outputs().map(Output::name));
+        }
         if std::env::var_os("SHOJI_REDRAW_STATS")
             .is_some_and(|value| value != "0" && !value.is_empty())
         {
@@ -6352,6 +6549,29 @@ fn process_command_for_pid(pid: i32) -> Option<String> {
     fs::read_to_string(format!("/proc/{pid}/comm"))
         .ok()
         .map(|value| value.trim().to_owned())
+}
+
+#[cfg(test)]
+mod frame_preparation_tests {
+    use super::FramePreparation;
+
+    #[test]
+    fn an_open_frame_takes_the_changes_it_draws() {
+        let mut frame = FramePreparation {
+            output: "DP-1".to_owned(),
+            open: true,
+            changes_left: false,
+        };
+        assert!(!frame.takes_change("DP-2"));
+        assert!(!frame.changes_left);
+        assert!(frame.takes_change("DP-1"));
+        assert!(frame.changes_left);
+        // Past the tick and the refreshes (the scene, the next frame's
+        // pretick) a change needs a frame again.
+        frame.open = false;
+        assert!(!frame.takes_change("DP-1"));
+        assert!(frame.changes_left);
+    }
 }
 
 #[cfg(test)]

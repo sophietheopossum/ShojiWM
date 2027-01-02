@@ -11,6 +11,7 @@ pub mod decoration;
 pub mod dnd;
 pub mod exact_texture;
 pub mod fps_counter;
+pub mod frame_gate;
 pub mod hdr_cursor;
 pub mod hdr_pipeline;
 pub mod icon;
