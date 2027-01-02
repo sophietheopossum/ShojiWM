@@ -17,7 +17,8 @@ use std::{
 
 use serde_json::{Value, json};
 use shojiwm_rs::{
-    HostMessage,
+    HostMessage, SchedulerTickRequest,
+    output_composition::plan::CompositionNode,
     runtime_key_binding::RuntimeKeyBindingConfigUpdate,
     ssd::{
         GestureSwipeEventSnapshot, GestureSwipePhaseSnapshot, ManagedWindowRectSnapshot,
@@ -1854,5 +1855,226 @@ fn a_reseeded_window_still_reports_title_changes() {
             .any(|line| line["event"] == "workspaces.changed"
                 && line.to_string().contains("\"renamed\"")),
         "{lines:?}"
+    );
+}
+
+/// What the snap preview draws: its rect, fill and border (premultiplied).
+type SnapBox = ([f64; 4], [f32; 4], [f32; 4]);
+
+impl Session {
+    /// The next frame of each of `outputs`, at 60 Hz, then a timer's turn.
+    /// Returns when the config wants to run again.
+    fn frame(&mut self, outputs: &[&str], now: &mut f64) -> Option<u64> {
+        *now += 1000.0 / 60.0;
+        let frame_outputs: Vec<String> = outputs.iter().map(|name| (*name).to_owned()).collect();
+        let mut next = None;
+        for output in frame_outputs.iter().map(Some).chain([None]) {
+            let tick = SchedulerTickRequest {
+                output: output.map(String::as_str),
+                frame_outputs: &frame_outputs,
+            };
+            next = self
+                .scheduler_tick_with(*now, tick)
+                .expect("frame tick should evaluate")
+                .next_poll_in_ms;
+        }
+        next
+    }
+
+    /// The snap preview's box in the newest composition of `output`, if one
+    /// was published since the last call.
+    fn snap_box(&self, output: &str) -> Option<Option<SnapBox>> {
+        let nodes = self.published(|message| match message {
+            HostMessage::OutputCompositions(plans) => Some(plans.get(output)?.nodes.clone()),
+            _ => None,
+        })?;
+        Some(nodes.into_iter().find_map(|node| match node {
+            CompositionNode::Solid {
+                rect: Some(rect),
+                color,
+                style: Some(style),
+            } => Some((
+                [rect.x, rect.y, rect.width?, rect.height?],
+                color,
+                style.border?.color,
+            )),
+            _ => None,
+        }))
+    }
+
+    /// A Super+drag of `window` with the pointer at `at` on `output`, just
+    /// behind the frame being shown, as input is.
+    fn super_drag(
+        &mut self,
+        window: &WaylandWindowSnapshot,
+        phase: WindowMovePhaseSnapshot,
+        output: &str,
+        at: (f64, f64),
+        now: f64,
+    ) {
+        let start = (960.0, 500.0);
+        let timestamp = now as u64 - 4;
+        let event = WindowMoveEventSnapshot {
+            source: WindowMoveSourceSnapshot::Modifier,
+            phase,
+            start_pointer: WindowResizePointSnapshot {
+                x: start.0,
+                y: start.1,
+            },
+            current_pointer: WindowResizePointSnapshot { x: at.0, y: at.1 },
+            delta: WindowResizePointSnapshot {
+                x: at.0 - start.0,
+                y: at.1 - start.1,
+            },
+            start_rect: window.rect,
+            current_rect: window.rect,
+            output_name: Some(output.into()),
+            modifiers: PointerModifierStateSnapshot {
+                logo: true,
+                alt: false,
+                ctrl: false,
+                shift: false,
+            },
+            timestamp,
+        };
+        self.window_move(&window.id, &event, timestamp)
+            .expect("move should evaluate");
+    }
+}
+
+/// The snap preview's box moves from the first frame after the pointer reaches
+/// a zone, is not redrawn once it has settled, and is gone after the drop, with
+/// nothing left running.
+#[test]
+fn the_snap_preview_starts_at_once_and_leaves_nothing_behind() {
+    use WindowMovePhaseSnapshot::{End, Start, Update};
+
+    let mut s = session(false);
+    let window = named_window("1", "kitty", true, false);
+    s.evaluate_window(&window, 1)
+        .expect("window should evaluate");
+    let mut now = 1.0;
+    let mut idle = None;
+    for _ in 0..60 {
+        idle = s.frame(&["TEST-1"], &mut now);
+    }
+
+    s.super_drag(&window, Start, "TEST-1", (960.0, 500.0), now);
+    s.frame(&["TEST-1"], &mut now);
+    s.super_drag(&window, Update, "TEST-1", (960.0, 0.0), now);
+    s.frame(&["TEST-1"], &mut now);
+    let (first, _, border) = s
+        .snap_box("TEST-1")
+        .expect("the first frame should draw the preview")
+        .expect("there should be a box");
+    assert!(
+        border[3] > 0.2,
+        "the first frame should already show the box: {border:?}"
+    );
+
+    for _ in 0..60 {
+        s.frame(&["TEST-1"], &mut now);
+    }
+    let (settled, fill, border) = s
+        .snap_box("TEST-1")
+        .expect("the box should have moved")
+        .expect("the box should stay while the zone is held");
+    assert!(
+        settled[2] > first[2] && settled[3] > first[3],
+        "the box should grow into its zone: {first:?} to {settled:?}"
+    );
+    for (drawn, color, alpha) in [(fill, "#8f1e2d", 0.16), (border, "#e0263c", 0.9)] {
+        let color = hex(color);
+        let expected = [color.r, color.g, color.b].map(|channel| channel as f32 / 255.0 * alpha);
+        for (drawn, expected) in drawn.into_iter().zip(expected) {
+            assert!((drawn - expected).abs() < 0.002, "{drawn} for {expected}");
+        }
+    }
+    s.frame(&["TEST-1"], &mut now);
+    assert!(
+        s.snap_box("TEST-1").is_none(),
+        "a settled box should not be redrawn"
+    );
+
+    s.super_drag(&window, End, "TEST-1", (960.0, 0.0), now);
+    let mut after = None;
+    for _ in 0..120 {
+        after = s.frame(&["TEST-1"], &mut now);
+    }
+    assert_eq!(
+        s.snap_box("TEST-1"),
+        Some(None),
+        "the box should be gone after the drop"
+    );
+    assert_eq!(
+        after, idle,
+        "the preview should not keep the config running"
+    );
+}
+
+/// A screen unplugged while a tile is held over it comes back without the
+/// preview it had.
+#[test]
+fn a_snap_preview_goes_with_its_output() {
+    use WindowMovePhaseSnapshot::{End, Start, Update};
+
+    let screens = |tv: bool| {
+        let mut screens = BTreeMap::from([("TEST-1".to_owned(), test_output())]);
+        if tv {
+            let mut tv = output("TEST-2", 1920);
+            tv.connector = None;
+            screens.insert("TEST-2".to_owned(), tv);
+        }
+        screens
+    };
+    let mut s = session(false);
+    s.sync_display_state(screens(true));
+    // A swipe makes its output the current one, where windows open.
+    for (phase, now) in [
+        (GestureSwipePhaseSnapshot::Begin, 10),
+        (GestureSwipePhaseSnapshot::Cancel, 11),
+    ] {
+        let event = GestureSwipeEventSnapshot {
+            output_name: Some("TEST-2".into()),
+            ..swipe(phase, 0.0, 0.0, now)
+        };
+        s.gesture_swipe(&event, now).expect("swipe should evaluate");
+    }
+    s.invoke_key_binding("toggle-tiling-mode", 20)
+        .expect("toggle-tiling-mode should evaluate");
+    s.open_in_turn("kitty", &[("0xa", false), ("0xb", false)], 30);
+    let window = named_window("0xb", "kitty", true, false);
+    let mut now = 300.0;
+    for _ in 0..60 {
+        s.frame(&["TEST-1", "TEST-2"], &mut now);
+    }
+
+    s.super_drag(&window, Start, "TEST-2", (2880.0, 500.0), now);
+    s.super_drag(&window, Update, "TEST-2", (2890.0, 500.0), now);
+    for _ in 0..60 {
+        s.frame(&["TEST-1", "TEST-2"], &mut now);
+    }
+    assert!(
+        matches!(s.snap_box("TEST-2"), Some(Some(_))),
+        "the tile's slot should be shown"
+    );
+
+    s.sync_display_state(screens(false));
+    s.super_drag(&window, Update, "TEST-1", (960.0, 500.0), now);
+    for _ in 0..60 {
+        s.frame(&["TEST-1"], &mut now);
+    }
+    s.super_drag(&window, End, "TEST-1", (960.0, 500.0), now);
+    for _ in 0..60 {
+        s.frame(&["TEST-1"], &mut now);
+    }
+    s.sync_display_state(screens(true));
+    for _ in 0..3 {
+        s.frame(&["TEST-1", "TEST-2"], &mut now);
+    }
+    assert_eq!(
+        s.snap_box("TEST-2"),
+        Some(None),
+        "the preview should not come back with the screen"
     );
 }
