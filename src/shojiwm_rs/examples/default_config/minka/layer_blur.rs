@@ -7,17 +7,14 @@ use shojiwm_rs::ssd::{LayerKindSnapshot, WaylandLayerSnapshot};
 /// shows through: the Background layer, which has only the clear colour behind
 /// it, and surfaces that cover a whole output (the wallpaper, MenuBackdrop's
 /// click catcher, the start menu's 0.96 sheet, MinkaMon's opaque pad, the
-/// leader-line and capture overlays). MinkaFX keeps it: its snap preview is a
-/// translucent fill meant to frost what it covers, and it only gets here while
-/// shown, since it sinks to the Background layer when idle.
+/// leader-line and capture overlays).
 pub fn wants_layer_blur(layer: &WaylandLayerSnapshot) -> bool {
     let namespace = layer.namespace.as_deref();
     if namespace == Some("no_blur") || layer.layer == LayerKindSnapshot::Background {
         return false;
     }
     let anchor = layer.anchor;
-    let covers_output = anchor.top && anchor.bottom && anchor.left && anchor.right;
-    !covers_output || namespace == Some("minka-fx")
+    !(anchor.top && anchor.bottom && anchor.left && anchor.right)
 }
 
 #[cfg(test)]
@@ -105,20 +102,6 @@ mod tests {
             "no_blur",
             LayerKindSnapshot::Top,
             [true, false, true, true]
-        )));
-    }
-
-    #[test]
-    fn minka_fx_keeps_its_frost_only_while_shown() {
-        assert!(wants_layer_blur(&layer(
-            "minka-fx",
-            LayerKindSnapshot::Overlay,
-            ALL_EDGES
-        )));
-        assert!(!wants_layer_blur(&layer(
-            "minka-fx",
-            LayerKindSnapshot::Background,
-            ALL_EDGES
         )));
     }
 }

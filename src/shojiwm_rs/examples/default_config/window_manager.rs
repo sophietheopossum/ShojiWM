@@ -927,6 +927,14 @@ impl HybridWindowManager {
             }
             let target_index = self.available_workspace_index(&fallback, workspace.index);
             let was_active = orphaned_active.get(&workspace.monitor) == Some(&workspace.index);
+            // Moved, the workspace no longer knows where a held tile's preview is.
+            if self
+                .tile_drag
+                .as_ref()
+                .is_some_and(|drag| drag.workspace == id)
+            {
+                self.emit_snap_preview(&workspace.monitor, None, "tiling");
+            }
             workspace.move_to_monitor(&fallback, target_index);
             let has_active = self
                 .active_workspace_by_monitor

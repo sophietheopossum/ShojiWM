@@ -1,4 +1,4 @@
-//! What Minka's apps (MinkaShell, MinkaMon, MinkaShot, MinkaFX) have on the
+//! What Minka's apps (MinkaShell, MinkaMon, MinkaShot) have on the
 //! IPC socket beyond upstream's methods, which are in main.rs.
 //!
 //! ```text
@@ -36,10 +36,9 @@ use crate::{
 /// Live rect stream for MinkaMon's leader lines, pushed on every window move
 /// and resize so the lines track drags at event rate instead of the client's
 /// fallback poll. Sent only to clients holding a lease, not broadcast:
-/// MinkaShell, MinkaShot and MinkaFX stay connected all session and have no
-/// use for it. A client leases the stream by passing `rectsLease: <token>`
-/// on its workspaces.get poll, and the lease lapses this long after the last
-/// one.
+/// MinkaShell and MinkaShot stay connected all session and have no use for
+/// it. A client leases the stream by passing `rectsLease: <token>` on its
+/// workspaces.get poll, and the lease lapses this long after the last one.
 const RECTS_LEASE_MS: f64 = 2000.0;
 const RECTS_MAX_SUBSCRIBERS: usize = 8;
 

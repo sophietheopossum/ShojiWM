@@ -23,7 +23,6 @@ mod flip_3d;
 mod island_glass;
 #[allow(dead_code)] // Not bound, see `setup`.
 mod lid_policy;
-#[allow(dead_code)] // MinkaFX draws it, see `setup_ipc`.
 mod snap_preview;
 mod window_animation;
 mod window_grid;
@@ -58,6 +57,7 @@ use crate::{
     drag_and_drop::install_drag_and_drop,
     flip_3d::create_flip_3d,
     island_glass::island_glass,
+    snap_preview::SnapPreviewOverlay,
     window_grid::create_window_grid,
     window_manager::{
         EDGE_DRAG_HALO_PX, WINDOW_BORDER_PX, WINDOW_STATE_FULLSCREEN, WINDOW_STATE_MAXIMIZED,
@@ -219,15 +219,20 @@ fn setup() {
     // Drag and drop: the dragged image on a card with the action and the
     // kind of data, flying back when a drop is refused (drag_and_drop.rs).
     install_drag_and_drop();
+    // Where a dragged window will land (snap_preview.rs), drawn here so it
+    // shows whichever shell runs.
+    let snap_preview = SnapPreviewOverlay::new();
     {
         let switcher = switcher.clone();
+        let snap_preview = snap_preview.clone();
         COMPOSITOR.rendering.composition(move |output| {
             switcher
                 .compose(output)
+                .or_else(|| snap_preview.compose(output))
                 .unwrap_or_else(OutputStack::default_stacking)
         });
     }
-    let ipc = setup_ipc(&wm);
+    let ipc = setup_ipc(&wm, &snap_preview);
     setup_processes();
     let sync_desktop_keys = setup_key_bindings(&wm, &ipc, &switcher);
     setup_settings(&ipc, sync_desktop_keys);
@@ -361,7 +366,7 @@ impl Ipc {
     }
 }
 
-fn setup_ipc(wm: &WindowManager) -> Ipc {
+fn setup_ipc(wm: &WindowManager, snap_preview: &SnapPreviewOverlay) -> Ipc {
     let server = match IpcServer::new() {
         Ok(server) => Some(server),
         Err(error) => {
@@ -539,10 +544,11 @@ fn setup_ipc(wm: &WindowManager) -> Ipc {
         window_ipc::serve_windows(server, &ipc);
     }
 
-    // Snap-zone preview: sent to MinkaFX, which draws it, so snap_preview.rs
-    // does not.
+    // Snap-zone preview: drawn by `snap_preview`, and also sent to shells
+    // that want to draw their own.
     {
         let ipc = ipc.clone();
+        let snap_preview = snap_preview.clone();
         wm.set_snap_preview_broadcaster(move |preview| {
             let payload = json!({
                 "monitor": preview.monitor,
@@ -556,6 +562,7 @@ fn setup_ipc(wm: &WindowManager) -> Ipc {
                 return;
             }
             *ipc.last_snap.borrow_mut() = encoded;
+            snap_preview.update(preview);
             ipc.broadcast("snap.preview", payload);
         });
     }
@@ -619,14 +626,6 @@ fn setup_processes() {
         "minkamon",
         Command::shell(
             "MINKA_MON=\"${MINKA_MON_BIN:-/usr/bin/minkamon}\"; [ -x \"$MINKA_MON\" ] || exit 0; sleep 5; exec \"$MINKA_MON\" \"${MINKA_MON_DIR:-/usr/share/minka/MinkaMon}\"",
-        ),
-    );
-    // MinkaFX: the Guido-style wgpu overlay process (snap preview, future
-    // OSDs). A missing or not-yet-built binary is a silent no-op.
-    COMPOSITOR.process.once(
-        "MinkaFX",
-        Command::shell(
-            "MINKA_FX=\"${MINKA_FX_BIN:-/usr/bin/MinkaFX}\"; [ -x \"$MINKA_FX\" ] && exec \"$MINKA_FX\" > /tmp/minkafx.log 2>&1",
         ),
     );
     // Polkit authentication agent: without one, anything that needs
