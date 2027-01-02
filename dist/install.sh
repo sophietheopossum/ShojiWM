@@ -10,11 +10,12 @@
 # (src/shojiwm_rs/examples/default_config) instead of the TypeScript build. It
 # reads its assets from this checkout, so keep the checkout where it is, and it
 # cannot reload in place: a config change needs this script again and takes
-# effect in the next session. The TypeScript runtime files (when missing) and
-# user config are still installed, for switching back; the Rust compositor
-# reads neither. A fallback is kept as /usr/lib/shojiwm/shoji_wm.previous: the
-# /usr/bin/shoji_wm serving the session you install from, else the fallback
-# already there, else the compositor being replaced.
+# effect in the next session. The TypeScript runtime files are still installed
+# when missing, for switching back; no user config is created, since the Rust
+# compositor has its config built in. A fallback is kept as
+# /usr/lib/shojiwm/shoji_wm.previous: the /usr/bin/shoji_wm serving the
+# session you install from, else the fallback already there, else the
+# compositor being replaced.
 # If the new one will not start, from a tty:
 #   sudo install -m755 /usr/lib/shojiwm/shoji_wm.previous /usr/bin/shoji_wm
 # An install without --rust-config removes the fallback.
@@ -221,7 +222,8 @@ if [[ $RUST_CONFIG -eq 1 ]]; then
     # ("(deleted)"). Any other shoji_wm (a nested test run, a hung session on
     # another VT) proves nothing. Every process holding the socket is checked,
     # since a child can share it. From a tty, with no WAYLAND_DISPLAY, the
-    # fallback already in place is kept.
+    # fallback already in place is kept. Asked as root: the compositor has
+    # CAP_SYS_NICE, which hides its process from other programs of the user.
     PREVIOUS_SRC=""
     if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
         SOCKET="$WAYLAND_DISPLAY"
@@ -229,9 +231,9 @@ if [[ $RUST_CONFIG -eq 1 ]]; then
             SOCKET_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
             SOCKET="${SOCKET_DIR%/}/$SOCKET"
         fi
-        for pid in $(ss -xlpn | awk -v s="$SOCKET" '$5 == s { print; exit }' \
+        for pid in $(sudo ss -xlpn | awk -v s="$SOCKET" '$5 == s { print; exit }' \
                 | grep -o 'pid=[0-9]*' | cut -d= -f2 || true); do
-            EXE="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+            EXE="$(sudo readlink "/proc/$pid/exe" 2>/dev/null || true)"
             if [[ "${EXE%" (deleted)"}" == /usr/bin/shoji_wm ]]; then
                 PREVIOUS_SRC="/proc/$pid/exe"
                 break
@@ -280,7 +282,7 @@ if [[ $RUST_CONFIG -eq 1 ]]; then
     fi
     # The TypeScript runtime files are installed only when missing: a Rust
     # compositor never reads them, and existing ones may belong to a
-    # TypeScript shoji_wm.previous. A user config created below links to them.
+    # TypeScript shoji_wm.previous.
     if [[ ! -e /usr/lib/shojiwm/packages/shoji_wm ]]; then
         sudo cp -a "$RUNTIME_STAGE/." /usr/lib/shojiwm/
     fi
@@ -306,7 +308,7 @@ sudo rm -rf /usr/share/shojiwm/default-config
 sudo mkdir -p /usr/share/shojiwm/default-config
 sudo cp -a "$REPO_ROOT/packages/config/." /usr/share/shojiwm/default-config/
 
-if [[ $INSTALL_CONFIG -eq 1 ]]; then
+if [[ $INSTALL_CONFIG -eq 1 && $RUST_CONFIG -eq 0 ]]; then
     # Creates it only where there is none.
     echo ">> preparing the user config"
     /usr/bin/shoji_wm --init-config
@@ -339,7 +341,7 @@ echo "done."
 if [[ $RUST_CONFIG -eq 1 ]]; then
     echo "Installed the Rust config ($RUNTIME)."
     echo "Development run: cargo run -p shojiwm_rs --example default_config --profile release-fast"
-    echo "Installed run: select ShojiWM in your display manager (log out first if it is running), or run: shoji_wm --tty"
+    echo "Installed run: select ShojiWM in your display manager (log out first if it is running), or run: shojiwm-session"
     if [[ -x /usr/lib/shojiwm/shoji_wm.previous ]]; then
         echo "If it will not start, from a tty:"
         echo "  sudo install -m755 /usr/lib/shojiwm/shoji_wm.previous /usr/bin/shoji_wm"
