@@ -1881,6 +1881,21 @@ impl Session {
         next
     }
 
+    /// Make `output` the current one, where windows open, as a swipe does.
+    fn make_current(&mut self, output: &str, now: u64) {
+        for (phase, now) in [
+            (GestureSwipePhaseSnapshot::Begin, now),
+            (GestureSwipePhaseSnapshot::Cancel, now + 1),
+        ] {
+            let event = GestureSwipeEventSnapshot {
+                output_name: Some(output.into()),
+                ..swipe(phase, 0.0, 0.0, now)
+            };
+            self.gesture_swipe(&event, now)
+                .expect("swipe should evaluate");
+        }
+    }
+
     /// The snap preview's box in the newest composition of `output`, if one
     /// was published since the last call.
     fn snap_box(&self, output: &str) -> Option<Option<SnapBox>> {
@@ -2029,17 +2044,7 @@ fn a_snap_preview_goes_with_its_output() {
     };
     let mut s = session(false);
     s.sync_display_state(screens(true));
-    // A swipe makes its output the current one, where windows open.
-    for (phase, now) in [
-        (GestureSwipePhaseSnapshot::Begin, 10),
-        (GestureSwipePhaseSnapshot::Cancel, 11),
-    ] {
-        let event = GestureSwipeEventSnapshot {
-            output_name: Some("TEST-2".into()),
-            ..swipe(phase, 0.0, 0.0, now)
-        };
-        s.gesture_swipe(&event, now).expect("swipe should evaluate");
-    }
+    s.make_current("TEST-2", 10);
     s.invoke_key_binding("toggle-tiling-mode", 20)
         .expect("toggle-tiling-mode should evaluate");
     s.open_in_turn("kitty", &[("0xa", false), ("0xb", false)], 30);
@@ -2077,4 +2082,120 @@ fn a_snap_preview_goes_with_its_output() {
         Some(None),
         "the preview should not come back with the screen"
     );
+}
+
+/// Super+S under a held tile turns its drag into a floating window's: the
+/// tile's preview goes, and the window stays on its desktop once dropped.
+#[test]
+fn a_held_tile_outlives_tiling_without_its_preview() {
+    use WindowMovePhaseSnapshot::{End, Start, Update};
+
+    let mut s = session(true);
+    s.open_in_turn("kitty", &[("0xa", false), ("0xb", false)], 30);
+    let window = named_window("0xb", "kitty", true, false);
+    let mut now = 300.0;
+    s.super_drag(&window, Start, "TEST-1", (960.0, 500.0), now);
+    s.super_drag(&window, Update, "TEST-1", (970.0, 500.0), now);
+    for _ in 0..60 {
+        s.frame(&["TEST-1"], &mut now);
+    }
+    assert!(
+        matches!(s.snap_box("TEST-1"), Some(Some(_))),
+        "the tile's slot should be shown"
+    );
+
+    s.invoke_key_binding("toggle-tiling-mode", now as u64)
+        .expect("toggle-tiling-mode should evaluate");
+    s.super_drag(&window, Update, "TEST-1", (980.0, 500.0), now);
+    for _ in 0..60 {
+        s.frame(&["TEST-1"], &mut now);
+    }
+    assert_eq!(
+        s.snap_box("TEST-1"),
+        Some(None),
+        "the slot is gone, and its preview with it"
+    );
+
+    s.super_drag(&window, End, "TEST-1", (980.0, 500.0), now);
+    s.invoke_key_binding("workspace-next", now as u64)
+        .expect("workspace-next should evaluate");
+    for _ in 0..60 {
+        s.frame(&["TEST-1"], &mut now);
+    }
+    let managed = s
+        .evaluate_cached_window("0xb", None, now as u64, false)
+        .expect("cached evaluation should succeed")
+        .managed_window;
+    assert!(
+        managed.idle,
+        "the window should not follow to the next desktop"
+    );
+}
+
+/// A floating window let go of in the same event that brings it onto a tiled
+/// screen is a tile at once: there is no slot left to preview.
+#[test]
+fn a_window_flicked_onto_a_tiled_screen_leaves_no_snap_preview() {
+    use WindowMovePhaseSnapshot::{End, Start};
+
+    let mut s = session(false);
+    let mut tv = output("TEST-2", 1920);
+    tv.connector = None;
+    s.sync_display_state(BTreeMap::from([
+        ("TEST-1".to_owned(), test_output()),
+        ("TEST-2".to_owned(), tv),
+    ]));
+    s.make_current("TEST-2", 10);
+    s.invoke_key_binding("toggle-tiling-mode", 20)
+        .expect("toggle-tiling-mode should evaluate");
+    s.make_current("TEST-1", 30);
+    s.open_in_turn("kitty", &[("0xa", false)], 40);
+    let window = named_window("0xa", "kitty", true, false);
+    let mut now = 300.0;
+    for _ in 0..60 {
+        s.frame(&["TEST-1", "TEST-2"], &mut now);
+    }
+
+    s.super_drag(&window, Start, "TEST-1", (960.0, 500.0), now);
+    s.super_drag(&window, End, "TEST-2", (2890.0, 500.0), now);
+    for _ in 0..60 {
+        s.frame(&["TEST-1", "TEST-2"], &mut now);
+    }
+    assert!(s.managed_rect("0xa", now as u64).x >= 1920.0);
+    assert!(
+        !matches!(s.snap_box("TEST-2"), Some(Some(_))),
+        "the drop should leave no preview"
+    );
+}
+
+/// A window that closes while it is held gets no end event, and still takes
+/// its snap preview along.
+#[test]
+fn a_snap_preview_goes_with_its_window() {
+    use WindowMovePhaseSnapshot::{Start, Update};
+
+    for (tiled, y) in [(true, 500.0), (false, 0.0)] {
+        let mut s = session(tiled);
+        s.open_in_turn("kitty", &[("0xa", false), ("0xb", false)], 30);
+        let window = named_window("0xb", "kitty", true, false);
+        let mut now = 300.0;
+        s.super_drag(&window, Start, "TEST-1", (960.0, 500.0), now);
+        s.super_drag(&window, Update, "TEST-1", (960.0, y), now);
+        for _ in 0..60 {
+            s.frame(&["TEST-1"], &mut now);
+        }
+        assert!(
+            matches!(s.snap_box("TEST-1"), Some(Some(_))),
+            "tiled {tiled}: the preview should be shown"
+        );
+        s.window_closed("0xb").expect("close should evaluate");
+        for _ in 0..60 {
+            s.frame(&["TEST-1"], &mut now);
+        }
+        assert_eq!(
+            s.snap_box("TEST-1"),
+            Some(None),
+            "tiled {tiled}: the preview should be gone"
+        );
+    }
 }

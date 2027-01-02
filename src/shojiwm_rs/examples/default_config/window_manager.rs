@@ -1238,6 +1238,17 @@ impl HybridWindowManager {
     }
 
     pub fn on_close(&mut self, window: Window) {
+        // A drag gets no end event once its window is gone.
+        if self.is_tile_dragging(window) {
+            self.clear_tile_snap_preview();
+        }
+        if self
+            .floating_snap
+            .as_ref()
+            .is_some_and(|snap| snap.window == window)
+        {
+            self.clear_floating_snap_preview();
+        }
         self.presented_windows.remove(&window);
         self.last_restore_at.remove(&window);
         self.restored_during_initial_configure.remove(&window);
@@ -1429,6 +1440,12 @@ impl HybridWindowManager {
                 .as_ref()
                 .is_none_or(|drag| drag.window != window)
         {
+            // Its desktop stopped tiling while the tile was held.
+            if self.is_tile_dragging(window) {
+                self.clear_tile_snap_preview();
+                self.ws(workspace).end_tile_drag(window, true);
+                self.tile_drag = None;
+            }
             self.is_grabbing = true;
             self.floating_drag = Some(Drag {
                 window,
@@ -1500,6 +1517,8 @@ impl HybridWindowManager {
                         let ws = self.workspace_by_id(target).expect("live");
                         (ws.monitor.clone(), ws.dragging_slot_rect())
                     };
+                    // Nothing to preview when it is let go of in the same event.
+                    let slot = slot.filter(|_| event.phase != WindowMovePhaseSnapshot::End);
                     self.emit_snap_preview(&monitor, slot, "tiling");
                     self.apply_workspace_stack_policy(Some(target));
                     if event.phase == WindowMovePhaseSnapshot::End {
@@ -4140,6 +4159,23 @@ impl HybridWindowManager {
             rect,
         });
         self.emit_snap_preview(&monitor, Some(rect), "floating");
+    }
+
+    fn is_tile_dragging(&self, window: Window) -> bool {
+        self.tile_drag
+            .as_ref()
+            .is_some_and(|drag| drag.window == window)
+    }
+
+    fn clear_tile_snap_preview(&mut self) {
+        let monitor = self
+            .tile_drag
+            .as_ref()
+            .and_then(|drag| self.workspace_by_id(drag.workspace))
+            .map(|workspace| workspace.monitor.clone());
+        if let Some(monitor) = monitor {
+            self.emit_snap_preview(&monitor, None, "tiling");
+        }
     }
 
     fn clear_floating_snap_preview(&mut self) {
