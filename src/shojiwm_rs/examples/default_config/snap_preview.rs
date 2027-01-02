@@ -16,11 +16,15 @@ use shojiwm_rs::{prelude::*, ssd::WaylandOutputSnapshot};
 use crate::window_manager::SnapPreview;
 
 // Look. Lengths are logical pixels.
-const RADIUS: f64 = 16.0;
+const RADIUS: f64 = 10.0;
 const BORDER: f64 = 2.0;
-/// The focused frame's color (#d7ba7d).
-const ACCENT: [f64; 3] = [0.843, 0.729, 0.490];
-const FILL_ALPHA: f64 = 0.18;
+/// The focused frame's color (#e0263c).
+const ACCENT: [f64; 3] = [0.878, 0.149, 0.235];
+/// The unfocused frame's (#8f1e2d).
+const FILL: [f64; 3] = [0.561, 0.118, 0.176];
+const FILL_ALPHA: f64 = 0.16;
+/// Over the slot of a tiled window.
+const TILING_FILL_ALPHA: f64 = 0.26;
 const BORDER_ALPHA: f64 = 0.9;
 /// How large a new box starts, of its zone, before it grows into it.
 const START_SCALE: f64 = 0.85;
@@ -35,6 +39,7 @@ struct PreviewBox {
     target: [f64; 4],
     opacity: f64,
     target_opacity: f64,
+    fill_alpha: f64,
     poll: Option<PollHandle>,
     last_tick_ms: Option<f64>,
 }
@@ -106,6 +111,7 @@ impl SnapPreviewOverlay {
                                 target,
                                 opacity: 0.0,
                                 target_opacity: 0.0,
+                                fill_alpha: FILL_ALPHA,
                                 poll: None,
                                 last_tick_ms: None,
                             });
@@ -122,6 +128,11 @@ impl SnapPreviewOverlay {
                     }
                     preview_box.target = target;
                     preview_box.target_opacity = 1.0;
+                    preview_box.fill_alpha = if preview.kind == "tiling" {
+                        TILING_FILL_ALPHA
+                    } else {
+                        FILL_ALPHA
+                    };
                 }
             }
         }
@@ -146,7 +157,8 @@ impl SnapPreviewOverlay {
             this.tick(&ticking, handle.now_ms())
         });
         if let Some(preview_box) = self.0.boxes.borrow_mut().get_mut(monitor) {
-            preview_box.last_tick_ms = None;
+            // From the poll's own start, so that its first frame already moves.
+            preview_box.last_tick_ms = Some(poll.now_ms());
             preview_box.poll = Some(poll);
         }
     }
@@ -179,12 +191,13 @@ impl SnapPreviewOverlay {
         let opacity = preview_box.opacity.clamp(0.0, 1.0);
         let [x, y, width, height] = preview_box.rect;
         let [r, g, b] = ACCENT;
+        let [fill_r, fill_g, fill_b] = FILL;
         let mut stack = OutputStack::new()
             .child(Layers::new([LayerName::Background, LayerName::Bottom]))
             .child(Windows::all());
         if opacity > 0.0 {
             stack = stack.child(
-                Solid::new([r, g, b, FILL_ALPHA * opacity])
+                Solid::new([fill_r, fill_g, fill_b, preview_box.fill_alpha * opacity])
                     .rect(CompositionRect::new(x, y, width.max(1.0), height.max(1.0)))
                     .border_radius(RADIUS)
                     .border(BORDER, [r, g, b, BORDER_ALPHA * opacity]),
